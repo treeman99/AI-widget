@@ -273,21 +273,34 @@ Gemini (Antigravity) · Google AI Pro
   ░░░░░░░░░░░░░░  1%  주간 (Gemini) · 6일 18시간 후 리셋
   ░░░░░░░░░░░░░░  0%  5시간 (Claude·GPT)
   ░░░░░░░░░░░░░░  0%  주간 (Claude·GPT)
+  ░░░░░░░░░░░░░░  3%  주간 (Argon) · 6일 23시간 후 리셋
 ```
 
 #### 무엇을 읽는가
 
-`retrieveUserQuotaSummary`는 한도를 **두 풀 × 두 창**으로 준다. Gemini 풀(Flash, Pro)과 Claude·GPT 풀
+`retrieveUserQuotaSummary`는 한도를 **풀별로** 준다. Gemini 풀(Flash, Pro)과 Claude·GPT 풀
 (Opus, Sonnet, GPT-OSS)이 각각 5시간 한도와 주간 한도를 갖고, 같은 풀의 모델은 한도를 나눠 쓰며
-토큰 비용에 비례해 깎인다. Claude·GPT 풀은 0%여도 늘 보여준다 — Antigravity가 주는 별도 풀이라 일부러
-골라 쓰는 사람에게는 그쪽 숫자가 본론이다. 메뉴바 숫자는 Gemini 풀의 5시간 사용률이다.
+토큰 비용에 비례해 깎인다. Gemini 4 Argon은 **주간 한도 하나만 있는 세 번째 풀**이다. 응답의 설명은
+"For paid Pro plans, Argon quota is separate"이고, 실제로 Argon으로 프롬프트 하나를 보내면 Argon 주간만
+줄고 Gemini 풀은 그대로다(2026-10-16 실측). 그래서 이름에 Gemini가 들어가도 Gemini 풀로 묶지 않고
+"Argon"으로 따로 보여준다. Claude·GPT와 Argon 풀은 0%여도 늘 보여준다 — 별도 풀이라 일부러 골라 쓰는
+사람에게는 그쪽 숫자가 본론이다. 메뉴바 숫자는 Gemini 풀의 5시간 사용률이다.
+
+**어떤 풀이 오는지는 User-Agent의 클라이언트 버전이 정한다.** 서버는 `antigravity/cli/<버전>`을 읽고 그 버전이
+아는 그룹만 준다. 버전이 없거나 1.0.0이면 Claude·GPT만, 1.2.0이면 Gemini까지, 1.3.5부터 Argon까지 온다.
+빈 그룹은 오류가 아니라서 실패로 드러나지 않는다 — 버전 없이 보내던 동안 Gemini 풀이 조용히 빠지고 메뉴바
+숫자가 Claude·GPT 5시간으로 바뀌어 있었다. 위젯은 `AIUsageBar antigravity/cli/1.3.6`을 보낸다
+(`GeminiLiveClient.clientVersion`). agy 업데이트 뒤 `agy -p /usage`에 드롭다운에 없는 그룹이 보이면 이 값을 올린다.
+설치된 agy에 버전을 묻지 않는 건, 위젯은 다른 도구의 상태를 읽기만 하고 agy는 실행될 때마다 업데이트를 확인하기
+때문이다.
 
 | 응답의 사정 | 위젯의 처리 |
 |---|---|
 | 값이 **남은** 비율(`remainingFraction`)이다 | `(1 − 남은 비율) × 100`을 사용률로 쓴다 |
 | proto3 JSON이라 0인 필드를 생략한다 | `remainingFraction`이 없는 버킷은 다 쓴 것(100%)으로 읽는다. 모르는 값으로 건너뛰면 정작 한도에 걸린 순간 게이지가 사라진다 |
 | 안 쓴 버킷의 `resetTime`은 조회할 때마다 "지금 + 창 길이"로 미끄러진다 | 안 쓴 버킷은 리셋 시각을 표시하지 않는다 |
-| User-Agent에 `antigravity`가 없으면 유효한 토큰에도 403(`You do not have a valid license of this product`)을 준다 | `AIUsageBar (antigravity)`를 보낸다. 앱 이름은 그대로 밝히고 어느 제품의 한도인지만 덧붙인다 |
+| User-Agent에 `antigravity`가 없으면 유효한 토큰에도 403(`You do not have a valid license of this product`)을 준다 | `AIUsageBar antigravity/cli/1.3.6`을 보낸다. 앱 이름은 그대로 밝히고 어느 제품·클라이언트 버전 기준의 한도인지만 덧붙인다 |
+| User-Agent의 클라이언트 버전이 아는 그룹만 준다 | 위 절 참고. 버전이 빠지면 Gemini·Argon 그룹이 오류 없이 사라진다 |
 
 플랜 라벨은 `loadCodeAssist`의 `paidTier.name`이다. 한 번 받으면 다시 묻지 않고, 못 받았으면 한 시간 뒤에
 다시 묻는다. 응답에 이메일이 실려 오므로 이름 외에는 꺼내지 않는다.
@@ -443,8 +456,9 @@ Xcode 프로젝트는 없다. SwiftPM만으로 `.app` 번들까지 만든다 (`s
   갱신한 토큰을 키체인에 다시 쓰는지는 아직 확인하지 못했다(시작할 때 쓰는 것만 확인했다).
 - **Gemini에는 토큰 집계·일별 차트·모델 비중이 없다.** agy의 대화 기록
   (`~/.gemini/antigravity-cli/conversations/*.db`)이 SQLite 안의 protobuf라 읽지 않는다.
-- **Gemini 조회는 User-Agent 검사에 기대고 있다.** 서버가 검사를 바꾸면(예: agy의 정확한 버전 문자열을
-  요구하면) 403으로 실패하고 마지막 관측값으로 물러난다.
+- **Gemini 조회는 User-Agent 검사에 기대고 있다.** 서버가 검사를 바꾸면 403으로 실패하고 마지막 관측값으로
+  물러난다. 더 조용한 실패도 있다 — 서버는 UA의 클라이언트 버전(`antigravity/cli/<버전>`)이 아는 그룹만 주므로,
+  새 agy에서 생긴 풀은 `clientVersion`을 올리기 전까지 **오류 없이 빠진다.** `agy -p /usage`와 그룹 수가 다르면 이것이다.
 - 로그 포맷이 바뀌면 파서를 고쳐야 한다. 파싱에 실패하면 조용히 0을 표시하지
   않고 메뉴바에 `!`를 띄운다.
 - **로그인 키체인이 잠겨 있으면 실시간 조회가 멈춘다.** `security`가 잠금 해제 창을 띄우고

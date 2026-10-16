@@ -424,8 +424,20 @@ public struct GeminiLiveClient: LiveUsageFetching {
     /// 이 엔드포인트는 토큰만으로 통과시키지 않는다. User-Agent에 `antigravity`가 들어 있지
     /// 않으면 유효한 토큰에도 403("You do not have a valid license of this product")을 준다
     /// (2026-10 실측: URLSession 기본값·`AIUsageBar/1` → 403, `antigravity`가 어디든 들어 있으면 200).
-    /// agy인 척하지 않고 앱 이름을 앞에 밝힌 채 어느 제품의 한도를 읽는지만 덧붙인다.
-    static let userAgent = "AIUsageBar (antigravity)"
+    ///
+    /// 200을 받는 것만으로는 부족하다. 서버는 `antigravity/cli/<버전>`을 읽고 **그 버전이 아는
+    /// 그룹만** 돌려준다. 2026-10-16 실측: 버전이 없거나 1.0.0이면 Claude·GPT 그룹만, 1.2.0은
+    /// Gemini까지, 1.3.5부터 Gemini 4 Argon까지 온다. 버전 없이 보내던 동안 Gemini 그룹이
+    /// 조용히 빠져 메뉴바 대표값이 Claude·GPT로 바뀌어 있었다 — 오류가 아니라 빈 그룹이라 실패로
+    /// 잡히지 않는다. 앱 이름은 그대로 앞에 밝히고, 어느 클라이언트 버전 기준의 한도인지만 덧붙인다.
+    static let userAgent = "AIUsageBar antigravity/cli/\(clientVersion)"
+
+    /// 서버가 그룹을 고르는 기준이 되는 agy 버전.
+    ///
+    /// agy가 업데이트되며 새 그룹이 생기면 `agy -p /usage`와 드롭다운을 대조해 보고 올린다.
+    /// 설치된 agy에 버전을 묻지 않는 이유: 위젯은 다른 도구의 상태를 읽기만 하고, agy는 실행될
+    /// 때마다 업데이트를 확인한다.
+    static let clientVersion = "1.3.6"
 
     static func headers(accessToken: String) -> [String: String] {
         ["Authorization": "Bearer \(accessToken)", "User-Agent": userAgent]
@@ -446,8 +458,8 @@ public struct GeminiLiveClient: LiveUsageFetching {
     ///
     /// 그룹은 응답 순서를 따르고, 그룹 안에서는 5시간 → 일간 → 주간 → 기타 순으로 놓는다.
     /// 첫 창이 메뉴바 대표값이 되므로 "5시간 (Gemini)"이 맨 앞에 와야 한다 — 응답은 주간을
-    /// 먼저 준다. Antigravity는 Claude·GPT 모델에 별도 풀을 주므로 0%여도 두 그룹을 모두
-    /// 보여준다. 일부러 그 풀을 골라 쓰는 사용자에게는 그쪽 숫자가 본론이다.
+    /// 먼저 준다. Antigravity는 Claude·GPT 모델과 Gemini 4 Argon에 각각 별도 풀을 주므로 0%여도
+    /// 모든 그룹을 보여준다. 일부러 그 풀을 골라 쓰는 사용자에게는 그쪽 숫자가 본론이다.
     static func windows(fromSummary summary: [String: Any]) -> [LiveLimitWindow] {
         guard let groups = summary["groups"] as? [[String: Any]] else { return [] }
         var result = [LiveLimitWindow]()
@@ -497,17 +509,25 @@ public struct GeminiLiveClient: LiveUsageFetching {
         return (rank, LiveLimitWindow(label: label, percent: (1 - remaining) * 100, resetsAt: resetsAt))
     }
 
-    /// "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude·GPT".
+    /// "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude·GPT", "Gemini 4 Argon" → "Argon".
     /// 모르는 그룹은 끝의 " models"만 떼고 그대로 쓴다.
+    ///
+    /// "Gemini"가 들어간다고 다 Gemini 풀이 아니다. Gemini 4 Argon은 Pro 플랜에서 별도 한도라
+    /// (응답의 설명: "For paid Pro plans, Argon quota is separate") Argon을 써도 Gemini 풀은
+    /// 줄지 않는다. 둘을 같은 이름으로 묶으면 "주간 (Gemini)"이 두 줄 생기고 어느 쪽이 차는지
+    /// 구별할 수 없다.
     static func groupLabel(_ displayName: String?) -> String? {
         guard let name = displayName?.trimmingCharacters(in: .whitespaces), !name.isEmpty else {
             return nil
         }
-        if name.range(of: "Gemini", options: .caseInsensitive) != nil {
+        if name.caseInsensitiveCompare("Gemini Models") == .orderedSame {
             return "Gemini"
         }
         if name.caseInsensitiveCompare("Claude and GPT models") == .orderedSame {
             return "Claude·GPT"
+        }
+        if name.caseInsensitiveCompare("Gemini 4 Argon") == .orderedSame {
+            return "Argon"
         }
         for suffix in [" models", " Models"] where name.hasSuffix(suffix) {
             return String(name.dropLast(suffix.count))

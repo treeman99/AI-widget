@@ -228,6 +228,61 @@ final class GeminiTests: XCTestCase {
         XCTAssertNil(windows[3].resetsAt)
     }
 
+    /// agy 1.3.6과 같은 클라이언트 버전을 보냈을 때의 실제 응답 사본(2026-10-16, Argon을 한 번 쓴 직후).
+    private static let argonFixture = """
+    {
+      "groups": [
+        {
+          "buckets": [
+            {"bucketId": "gemini-weekly", "displayName": "Weekly Limit Remaining", "window": "weekly",
+             "resetTime": "2026-10-23T00:15:03Z", "remainingFraction": 1},
+            {"bucketId": "gemini-5h", "displayName": "Five Hour Limit Remaining", "window": "5h",
+             "resetTime": "2026-10-16T05:15:03Z", "remainingFraction": 1}
+          ],
+          "displayName": "Gemini Models",
+          "description": "Models within this group: Gemini Flash, Gemini Pro"
+        },
+        {
+          "buckets": [
+            {"bucketId": "3p-weekly", "displayName": "Weekly Limit Remaining", "window": "weekly",
+             "resetTime": "2026-10-23T00:15:03Z", "remainingFraction": 1},
+            {"bucketId": "3p-5h", "displayName": "Five Hour Limit Remaining", "window": "5h",
+             "resetTime": "2026-10-16T05:15:03Z", "remainingFraction": 1}
+          ],
+          "displayName": "Claude and GPT models",
+          "description": "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS"
+        },
+        {
+          "buckets": [
+            {"bucketId": "gemini-argon-wtu-weekly", "displayName": "Gemini 4 Argon Weekly Limit", "window": "weekly",
+             "resetTime": "2026-10-23T00:11:47Z",
+             "description": "You have used some of your weekly limit, it will fully refresh in 6 days, 23 hours.",
+             "remainingFraction": 0.9967957}
+          ],
+          "displayName": "Gemini 4 Argon",
+          "description": "For paid Pro plans, Argon quota is separate. Higher Argon quota (included as part of the larger Gemini quota bucket) is available on Ultra plans."
+        }
+      ]
+    }
+    """
+
+    /// Argon은 Pro 플랜에서 Gemini 풀과 별개 한도다. 따로 한 줄을 갖고, Gemini 주간과 이름이 겹치면 안 된다.
+    /// 메뉴바 대표값은 그대로 Gemini 5시간이다.
+    func testArgonIsItsOwnWindow() throws {
+        let windows = GeminiLiveClient.windows(fromSummary: try Self.object(Self.argonFixture))
+
+        XCTAssertEqual(
+            windows.map(\.label),
+            ["5시간 (Gemini)", "주간 (Gemini)", "5시간 (Claude·GPT)", "주간 (Claude·GPT)", "주간 (Argon)"]
+        )
+        XCTAssertEqual(Set(windows.map(\.label)).count, windows.count)
+
+        let argon = try XCTUnwrap(windows.last)
+        XCTAssertEqual(argon.percent, 0.32043, accuracy: 0.000_01)
+        XCTAssertEqual(argon.resetsAt, Self.utc("2026-10-23T00:11:47Z"))
+        XCTAssertEqual(windows[0].percent, 0)
+    }
+
     /// proto3 JSON은 0인 필드를 생략한다. 한도를 다 쓴 버킷에는 remainingFraction이 없다.
     func testMissingRemainingFractionMeansFullyUsed() throws {
         let summary = Self.summary(buckets: [
@@ -283,6 +338,9 @@ final class GeminiTests: XCTestCase {
     func testGroupLabels() {
         XCTAssertEqual(GeminiLiveClient.groupLabel("Gemini Models"), "Gemini")
         XCTAssertEqual(GeminiLiveClient.groupLabel("Claude and GPT models"), "Claude·GPT")
+        XCTAssertEqual(GeminiLiveClient.groupLabel("Gemini 4 Argon"), "Argon")
+        // 이름에 Gemini가 들어간 새 그룹도 Gemini 풀로 뭉개지 않는다.
+        XCTAssertEqual(GeminiLiveClient.groupLabel("Gemini 5 Xenon"), "Gemini 5 Xenon")
         XCTAssertEqual(GeminiLiveClient.groupLabel("Open models"), "Open")
         XCTAssertEqual(GeminiLiveClient.groupLabel("Experimental"), "Experimental")
         XCTAssertNil(GeminiLiveClient.groupLabel(nil))
@@ -327,6 +385,17 @@ final class GeminiTests: XCTestCase {
         let userAgent = headers["User-Agent"]
         XCTAssertTrue(userAgent?.hasPrefix("AIUsageBar") == true)
         XCTAssertNotNil(userAgent?.range(of: "antigravity", options: .caseInsensitive))
+    }
+
+    /// 서버는 `antigravity/cli/<버전>`이 아는 그룹만 준다. 버전이 빠지면 Gemini·Argon 그룹이
+    /// 오류 없이 사라지고, 1.3.5 미만이면 Argon이 빠진다(2026-10-16 실측).
+    func testGeminiUserAgentCarriesClientVersionThatKnowsArgon() throws {
+        let userAgent = try XCTUnwrap(GeminiLiveClient.headers(accessToken: "x")["User-Agent"])
+        XCTAssertTrue(userAgent.contains("antigravity/cli/\(GeminiLiveClient.clientVersion)"))
+
+        let parts = GeminiLiveClient.clientVersion.split(separator: ".").compactMap { Int($0) }
+        XCTAssertEqual(parts.count, 3)
+        XCTAssertFalse(parts.lexicographicallyPrecedes([1, 3, 5]))
     }
 
     // MARK: - 설정 마이그레이션

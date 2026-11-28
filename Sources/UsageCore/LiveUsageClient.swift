@@ -412,7 +412,7 @@ public struct GeminiLiveClient: LiveUsageFetching {
         do {
             summary = try HTTP.postJSON(Self.quotaEndpoint, body: [:], headers: headers)
         } catch LiveUsageError.httpStatus(let code) where code == 401 || code == 403 {
-            // 들고 있던 토큰이 죽었다. 캐시를 비워 다음 조회가 키체인을 다시 읽게 한다.
+            // 들고 있던 토큰이 죽었다. 캐시를 비워 다음 조회가 저장소(토큰 파일·키체인)를 다시 읽게 한다.
             Credentials.invalidateGeminiCache()
             throw LiveUsageError.httpStatus(code)
         }
@@ -456,30 +456,140 @@ public struct GeminiLiveClient: LiveUsageFetching {
     static func nonEmptyWindows(fromSummary summary: [String: Any]) throws -> [LiveLimitWindow] {
         let windows = windows(fromSummary: summary)
         guard !windows.isEmpty else {
+            // 그룹은 왔는데 전부 타사·정체불명으로 걸러졌다면 그렇다고 밝힌다. 서버가 구글 그룹의
+            // 이름을 바꿨다는 신호라, 빈 응답과 같은 문구로 뭉개면 원인을 찾을 수 없다.
+            let groups = summary["groups"] as? [[String: Any]] ?? []
+            if groups.contains(where: { !Self.windows(fromGroup: $0).isEmpty }) {
+                throw LiveUsageError.decode("구글 모델 한도가 응답에 없음")
+            }
             throw LiveUsageError.decode("한도 정보가 비어 있음")
         }
         return windows
     }
 
-    /// 요약 응답을 게이지 창으로 바꾼다.
+    /// 요약 응답에서 **구글 모델 그룹만** 게이지 창으로 바꾼다.
     ///
-    /// 그룹은 응답 순서를 따르고, 그룹 안에서는 5시간 → 일간 → 주간 → 기타 순으로 놓는다.
-    /// 첫 창이 메뉴바 대표값이 되므로 "5시간 (Gemini)"이 맨 앞에 와야 한다 — 응답은 주간을
-    /// 먼저 준다. Antigravity는 Claude·GPT 모델과 Gemini 4 Argon에 각각 별도 풀을 주므로 0%여도
-    /// 모든 그룹을 보여준다. 일부러 그 풀을 골라 쓰는 사용자에게는 그쪽 숫자가 본론이다.
+    /// Antigravity는 Gemini 풀 말고도 Claude·GPT 같은 타사 모델 풀과 Gemini 4 Argon 풀을 따로
+    /// 준다. 이 칸은 구글 LLM 한도를 보는 자리라 타사 풀은 버리고(`isGoogleModelGroup`), Gemini와
+    /// Argon만 남긴다. Argon은 이름은 달라도 구글 모델이고 Pro 플랜에서 별도 한도라 0%여도 보인다.
+    ///
+    /// 그룹 안에서는 5시간 → 일간 → 주간 → 기타 순으로 놓는다. 첫 창이 메뉴바 대표값이 되므로
+    /// "5시간 (Gemini)"이 맨 앞에 와야 한다 — 응답은 주간을 먼저 준다. 같은 이유로 주 Gemini 풀은
+    /// 응답 순서와 상관없이 맨 앞에 두고, 나머지 그룹은 응답 순서를 따른다.
     static func windows(fromSummary summary: [String: Any]) -> [LiveLimitWindow] {
         guard let groups = summary["groups"] as? [[String: Any]] else { return [] }
-        var result = [LiveLimitWindow]()
-        for group in groups {
-            guard let buckets = group["buckets"] as? [[String: Any]] else { continue }
-            let groupName = groupLabel(group["displayName"] as? String)
-            let ranked = buckets.enumerated().compactMap { index, bucket -> (rank: Int, index: Int, window: LiveLimitWindow)? in
-                guard let parsed = window(fromBucket: bucket, group: groupName) else { return nil }
-                return (parsed.rank, index, parsed.window)
+        return groups.filter(isGoogleModelGroup)
+            .enumerated()
+            .sorted { lhs, rhs in
+                (isMainGeminiGroup(lhs.element) ? 0 : 1, lhs.offset) < (isMainGeminiGroup(rhs.element) ? 0 : 1, rhs.offset)
             }
-            result += ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.window)
+            .flatMap { windows(fromGroup: $0.element) }
+    }
+
+    /// 그룹 하나의 버킷을 그룹 안 순서대로 창으로 바꾼다.
+    static func windows(fromGroup group: [String: Any]) -> [LiveLimitWindow] {
+        guard let buckets = group["buckets"] as? [[String: Any]] else { return [] }
+        let groupName = groupLabel(group["displayName"] as? String)
+        let ranked = buckets.enumerated().compactMap { index, bucket -> (rank: Int, index: Int, window: LiveLimitWindow)? in
+            guard let parsed = window(fromBucket: bucket, group: groupName) else { return nil }
+            return (parsed.rank, index, parsed.window)
         }
-        return result
+        return ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.window)
+    }
+
+    private static func isMainGeminiGroup(_ group: [String: Any]) -> Bool {
+        groupLabel(group["displayName"] as? String) == "Gemini"
+    }
+
+    // MARK: 구글 모델 그룹 판정
+
+    /// 어느 회사 모델의 풀인지.
+    enum ModelVendor: Equatable {
+        case google
+        case thirdParty
+        /// 판단할 근거가 없다.
+        case unknown
+    }
+
+    /// 구글 모델이라는 표식. Argon은 Gemini 4 Argon의 이름이다.
+    private static let googleMarkers = ["gemini", "gemma", "google", "argon"]
+
+    /// 타사 모델이라는 표식. `3p`는 버킷 ID 접두사("3p-weekly")로, third-party의 약자다.
+    private static let thirdPartyMarkers = [
+        "claude", "anthropic", "gpt", "chatgpt", "openai", "llama", "mistral", "mixtral",
+        "deepseek", "grok", "xai", "qwen", "kimi", "3p",
+    ]
+
+    /// 이 그룹이 구글 모델만의 풀인지.
+    ///
+    /// 근거는 두 단계로 본다. 먼저 그룹 설명이 직접 밝힌 모델 목록("Models within this group:
+    /// Gemini Flash, Gemini Pro")이다. 가장 직접적인 근거라, 이것만으로 판정이 나면 그대로 따른다.
+    /// 목록이 없거나(Argon 그룹은 목록 대신 플랜 설명을 준다) 모르는 이름뿐이면 그룹 이름, 설명 전체,
+    /// 버킷 ID·이름을 함께 본다. 표식을 여러 곳에서 찾으므로 그룹 이름 하나가 바뀌어도 버틴다 —
+    /// 실제 응답에서 구글 풀은 버킷 ID가 `gemini-`로, 타사 풀은 `3p-`로 시작한다.
+    ///
+    /// 타사 표식이 하나라도 있으면 구글 표식이 함께 있어도 버린다. 섞인 풀은 타사 모델 사용량이
+    /// 같은 숫자를 깎으므로 "구글 LLM 한도"라고 보여줄 수 없다.
+    ///
+    /// **근거가 전혀 없는 그룹은 버린다.** 보여주는 쪽으로 기울면, 이름이 바뀐 타사 풀이 소리 없이
+    /// 섞이고 응답 순서에 따라 메뉴바 대표값까지 차지할 수 있다 — 버전 없는 User-Agent로 Gemini
+    /// 풀이 빠졌을 때 대표값이 조용히 Claude·GPT로 바뀌어 있던 것과 같은 종류의 실패다. 반대로
+    /// 구글 풀은 지금까지 예외 없이 이름이나 버킷 ID에 `gemini`를 달고 왔으므로 놓칠 일이 드물고,
+    /// 전부 걸러지면 `nonEmptyWindows`가 그 사실을 오류로 드러낸다.
+    static func isGoogleModelGroup(_ group: [String: Any]) -> Bool {
+        let description = group["description"] as? String ?? ""
+        if let models = modelList(inDescription: description) {
+            let vendor = vendor(of: models)
+            if vendor != .unknown { return vendor == .google }
+        }
+
+        var texts = [group["displayName"] as? String, description].compactMap { $0 }
+        for bucket in group["buckets"] as? [[String: Any]] ?? [] {
+            texts += [bucket["bucketId"] as? String, bucket["displayName"] as? String].compactMap { $0 }
+        }
+        return vendor(of: texts) == .google
+    }
+
+    /// "Models within this group: A, B, C"의 목록 부분. 문구가 없으면 nil.
+    static func modelList(inDescription description: String) -> [String]? {
+        guard let range = description.range(of: "models within this group:", options: .caseInsensitive) else {
+            return nil
+        }
+        let models = description[range.upperBound...]
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return models.isEmpty ? nil : models
+    }
+
+    /// 글에 든 단어로 회사를 가린다. 타사 표식이 구글 표식보다 우선한다.
+    ///
+    /// 단어 단위로 비교한다. 표식 바로 뒤에 숫자가 붙은 꼴("GPT5", "gemini2")도 같은 단어로 보되,
+    /// 글자가 이어지면("grokking") 다른 단어다.
+    static func vendor(of texts: [String]) -> ModelVendor {
+        let words = texts.flatMap { text in
+            text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) })
+        }
+        func contains(_ markers: [String]) -> Bool {
+            words.contains { word in
+                markers.contains { marker in
+                    guard word.hasPrefix(marker) else { return false }
+                    return word.dropFirst(marker.count).first.map(\.isNumber) ?? true
+                }
+            }
+        }
+        if contains(thirdPartyMarkers) { return .thirdParty }
+        if contains(googleMarkers) { return .google }
+        return .unknown
+    }
+
+    /// 저장해 둔 창에서 타사 풀을 걷어낸다. 지금 정책 이전에 저장된 마지막 관측 청소용이다.
+    ///
+    /// 저장된 창에는 라벨("주간 (Claude·GPT)")만 남아 있어 근거가 빈약하다. 그래서 여기서는
+    /// 확실히 타사인 것만 버리고 나머지는 둔다. 정책 이후에 저장된 값은 이미 걸러져 있으므로
+    /// 이 필터가 실제로 버리는 건 옛 상태 파일의 Claude·GPT 줄뿐이다.
+    static func droppingThirdPartyWindows(_ windows: [LiveLimitWindow]) -> [LiveLimitWindow] {
+        windows.filter { vendor(of: [$0.label]) != .thirdParty }
     }
 
     /// 버킷 하나를 창으로 바꾼다. `rank`는 그룹 안 정렬 순서다.
@@ -516,8 +626,8 @@ public struct GeminiLiveClient: LiveUsageFetching {
         return (rank, LiveLimitWindow(label: label, percent: (1 - remaining) * 100, resetsAt: resetsAt))
     }
 
-    /// "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude·GPT", "Gemini 4 Argon" → "Argon".
-    /// 모르는 그룹은 끝의 " models"만 떼고 그대로 쓴다.
+    /// "Gemini Models" → "Gemini", "Gemini 4 Argon" → "Argon".
+    /// 모르는 그룹은 끝의 " models"만 떼고 그대로 쓴다. 타사 그룹은 여기까지 오지 않는다.
     ///
     /// "Gemini"가 들어간다고 다 Gemini 풀이 아니다. Gemini 4 Argon은 Pro 플랜에서 별도 한도라
     /// (응답의 설명: "For paid Pro plans, Argon quota is separate") Argon을 써도 Gemini 풀은
@@ -529,9 +639,6 @@ public struct GeminiLiveClient: LiveUsageFetching {
         }
         if name.caseInsensitiveCompare("Gemini Models") == .orderedSame {
             return "Gemini"
-        }
-        if name.caseInsensitiveCompare("Claude and GPT models") == .orderedSame {
-            return "Claude·GPT"
         }
         if name.caseInsensitiveCompare("Gemini 4 Argon") == .orderedSame {
             return "Argon"

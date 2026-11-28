@@ -163,24 +163,102 @@ public enum Credentials {
         return now.timeIntervalSince(cachedAt) < blindCacheTTL
     }
 
-    // MARK: - Gemini / Antigravity CLI (키체인)
+    // MARK: - Gemini / Antigravity CLI (토큰 파일, 옛 agy는 키체인)
 
-    /// Antigravity CLI(`agy`)가 로그인할 때 저장하는 항목. agy가 쓰는 zalando/go-keyring이
+    /// agy 1.5부터 토큰을 쓰는 파일. 평문 JSON이고 권한은 600이다.
+    ///
+    /// 그 전 버전은 키체인(아래 `geminiKeychainService`)에 썼다. 1.5로 올리면 키체인 항목은
+    /// 더 생기지 않으므로, 파일을 모르면 로그인해 있어도 "로그인 정보 없음"으로 보인다.
+    public static var geminiTokenFile: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
+    }
+
+    /// agy 1.5 이전이 로그인할 때 저장하던 항목. agy가 쓰던 zalando/go-keyring이
     /// `security add-generic-password -U -s gemini -a antigravity`로 쓴다.
     public static let geminiKeychainService = "gemini"
     public static let geminiKeychainAccount = "antigravity"
 
-    /// 키체인에서 Antigravity CLI 자격증명을 읽는다.
+    /// 파일도 키체인 항목도 없을 때의 안내.
+    static let geminiNotFoundMessage = "Antigravity CLI 로그인 정보를 찾지 못했습니다 — agy를 실행해 로그인하세요"
+
+    /// Antigravity CLI 자격증명을 읽는다. 토큰 파일이 먼저고, 파일이 없거나 쓸 수 없을 때만
+    /// 키체인으로 물러난다(옛 agy 사용자).
+    ///
+    /// access token은 1시간이면 죽고 agy가 실행될 때만 갱신된다. 그래도 직접 갱신하지 않는다
+    /// (파일 상단 원칙). 만료된 토큰도 그대로 돌려주고, 네트워크를 탈지는 호출자가 정한다 —
+    /// 그래야 "만료"(agy를 실행하면 풀림)가 "로그인 정보 없음"과 다른 오류로 드러난다.
+    ///
+    /// 파일 쪽은 캐시하지 않고 **매번** 읽는다. 600바이트 남짓이라 mtime을 확인하는 것과 드는
+    /// 비용이 같고, agy가 다시 쓰면 다음 조회가 곧바로 새 토큰을 집는다. 캐시와 키체인 백오프는
+    /// 키체인 경로에만 걸린다 — 파일 읽기는 창을 띄울 일이 없으므로 키체인이 막혀 있어도
+    /// 영향받지 않고, 반대로 파일을 읽었다고 키체인 백오프를 풀지도 않는다.
+    public static func gemini(now: Date = Date()) throws -> Gemini {
+        try gemini(now: now, tokenFile: geminiTokenFile) { missingMessage in
+            try geminiFromKeychain(missingMessage: missingMessage, now: now)
+        }
+    }
+
+    /// `gemini(now:)`의 본체. 테스트가 키체인 없이 물러나는 순서와 오류 문구를 확인하도록
+    /// 파일 경로와 키체인 읽기를 주입받는다. `keychain`은 항목이 없을 때 쓸 문구를 받는다.
+    static func gemini(
+        now: Date,
+        tokenFile: URL,
+        keychain: (_ missingMessage: String) throws -> Gemini
+    ) throws -> Gemini {
+        let fileProblem: String?
+        switch readGeminiTokenFile(at: tokenFile) {
+        case .found(let credentials):
+            return credentials
+        case .missing:
+            fileProblem = nil
+        case .unusable(let reason):
+            fileProblem = reason
+        }
+
+        do {
+            return try keychain(fileProblem ?? geminiNotFoundMessage)
+        } catch {
+            // 파일이 있는데 못 쓰는 경우, 키체인이 어떻게 실패했든 사용자가 고칠 것은 파일 쪽이다.
+            // 1.5 이후 키체인 항목은 없는 게 정상이라 그 실패를 보여 줘 봐야 헷갈리기만 한다.
+            if let fileProblem { throw LiveUsageError.credentialsUnavailable(fileProblem) }
+            throw error
+        }
+    }
+
+    /// 토큰 파일을 읽은 결과.
+    enum GeminiTokenFileRead: Equatable {
+        case found(Gemini)
+        /// 파일이 없다. 옛 agy이거나 로그인한 적이 없다.
+        case missing
+        /// 파일은 있는데 읽거나 해석하지 못했다. 사용자에게 보일 이유를 싣는다.
+        case unusable(String)
+    }
+
+    static func readGeminiTokenFile(at url: URL) -> GeminiTokenFileRead {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .missing
+        } catch {
+            return .unusable("Antigravity CLI 토큰 파일을 읽지 못했습니다: \(error.localizedDescription)")
+        }
+        guard let credentials = parseGeminiTokenFile(data) else {
+            return .unusable("Antigravity CLI 토큰 파일에서 access_token을 찾지 못했습니다 — agy를 실행해 다시 로그인하세요")
+        }
+        return .found(credentials)
+    }
+
+    /// 키체인에서 옛 agy의 자격증명을 읽는다.
     ///
     /// Claude와 같은 길(`/usr/bin/security`)을 탄다. go-keyring도 저장할 때 `security`를
     /// 띄우므로 agy가 쓸 때마다 항목 ACL에 `/usr/bin/security (OK)`가, partition list에
     /// `apple-tool:`이 다시 심긴다 — 창 없이 읽히는 이유가 Claude와 똑같다.
     ///
-    /// access token은 1시간이면 죽고 agy가 실행될 때만 갱신된다. 그래도 직접 갱신하지 않는다
-    /// (파일 상단 원칙). 만료된 토큰도 그대로 돌려주고, 네트워크를 탈지는 호출자가 정한다.
     /// 만료가 코앞인 값은 캐시에서 내주지 않으므로, 만료된 동안에는 주기마다 키체인을 다시
     /// 읽어 agy가 그 사이 갱신해 둔 토큰을 바로 집어 온다.
-    public static func gemini(now: Date = Date()) throws -> Gemini {
+    private static func geminiFromKeychain(missingMessage: String, now: Date) throws -> Gemini {
         if let usable = usableCachedGemini(now: now) {
             return usable
         }
@@ -188,7 +266,7 @@ public enum Credentials {
         let read = try readKeychainValue(
             service: geminiKeychainService,
             account: geminiKeychainAccount,
-            missingMessage: "Antigravity CLI 로그인 정보를 찾지 못했습니다 (agy로 로그인하세요)",
+            missingMessage: missingMessage,
             now: now
         )
         guard let credentials = parseGemini(read.value) else {
@@ -199,6 +277,8 @@ public enum Credentials {
     }
 
     /// 서버가 토큰을 거부했다. 들고 있던 값은 죽었으므로 버린다.
+    ///
+    /// 키체인에서 읽은 값만 캐시하므로 키체인 경로에만 의미가 있다. 토큰 파일은 어차피 매번 읽는다.
     public static func invalidateGeminiCache() {
         lock.lock()
         defer { lock.unlock() }
@@ -533,9 +613,9 @@ public enum Credentials {
     private static let goKeyringBase64Prefix = Data("go-keyring-base64:".utf8)
     private static let goKeyringHexPrefix = Data("go-keyring-encoded:".utf8)
 
-    /// `security … -w`가 낸 바이트에서 Antigravity CLI 자격증명을 뽑는다.
+    /// `security … -w`가 낸 바이트에서 옛 Antigravity CLI(1.5 이전)의 자격증명을 뽑는다.
     ///
-    /// agy가 쓰는 go-keyring은 값을 `go-keyring-base64:` + base64(JSON)로 감싸 저장한다.
+    /// agy가 쓰던 go-keyring은 값을 `go-keyring-base64:` + base64(JSON)로 감싸 저장한다.
     /// 구버전은 `go-keyring-encoded:` + hex(JSON)였고, 접두사가 없으면 원문 JSON이다.
     /// go-keyring이 굳이 감싸는 이유가 `security`의 hex 변환(`parseClaude` 참고)을 피하려는
     /// 것이라 현행판 값은 늘 원문으로 나온다. 그래도 접두사 없는 원문에 비인쇄 바이트가 섞이면
@@ -551,9 +631,30 @@ public enum Credentials {
         let bytes = trimmingASCIIWhitespace(raw)
         guard !bytes.isEmpty else { return nil }  // 항목은 있는데 값이 비었다
 
-        guard let token = geminiToken(in: bytes) ?? hexDecoded(bytes).flatMap({ geminiToken(in: $0) }),
-              let accessToken = token["access_token"] as? String, !accessToken.isEmpty
+        guard let token = geminiToken(in: bytes) ?? hexDecoded(bytes).flatMap({ geminiToken(in: $0) })
         else { return nil }
+        return geminiCredentials(fromToken: token)
+    }
+
+    /// agy 1.5의 토큰 파일(`geminiTokenFile`) 바이트에서 자격증명을 뽑는다.
+    ///
+    /// 키체인 값과 달리 포장이 없는 평문 JSON이고, 모양은 키체인에 들어가던 것과 같다:
+    /// `{"token": {"access_token", "token_type", "refresh_token", "expiry", "expires_in"}, "auth_method", "id_token_email"}`.
+    /// 여기서도 refresh_token과 이메일은 꺼내지 않는다.
+    ///
+    /// 디스크 없이 테스트할 수 있도록 순수 함수로 떼어 놨다.
+    static func parseGeminiTokenFile(_ data: Data) -> Gemini? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = root["token"] as? [String: Any]
+        else { return nil }
+        return geminiCredentials(fromToken: token)
+    }
+
+    /// Go oauth2 `Token` 객체에서 access token과 만료 시각만 꺼낸다.
+    private static func geminiCredentials(fromToken token: [String: Any]) -> Gemini? {
+        guard let accessToken = token["access_token"] as? String, !accessToken.isEmpty else {
+            return nil
+        }
 
         // Go의 time.Time 직렬화라 "2026-10-09T18:40:00.185665+09:00"처럼 소수 6자리와 지역
         // 오프셋이 붙는다. 0001-01-01은 Go의 zero time으로, oauth2에서 "만료 없음"이란

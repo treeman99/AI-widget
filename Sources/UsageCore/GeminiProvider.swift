@@ -91,13 +91,26 @@ public final class GeminiProvider: UsageProvider {
 
     /// 지난 실행이 남긴 마지막 관측을 불러온다. 토큰이 죽은 채 앱이 다시 떠도 빈 칸 대신
     /// 그 값을 '마지막 관측'으로 보여주기 위해서다. 몇 백 바이트라 생성 시점에 바로 읽는다.
+    ///
+    /// 구글 모델 그룹만 보여주기 전에 저장된 파일에는 Claude·GPT 창이 들어 있다. 다음 실시간 조회가
+    /// 성공하면 걸러진 결과로 덮이지만(`persistIfChanged`), 토큰이 죽어 있는 동안은 이 값이 그대로
+    /// 화면에 나오므로 읽을 때 걷어낸다. 파일은 고쳐 쓰지 않는다 — 다음 성공이 어차피 덮는다.
     private func loadState() {
         guard let stateURL,
               let state = JSONStore.load(PersistedState.self, from: stateURL),
               state.version == 1
         else { return }
-        live.seed(state.lastResult)
-        persistedFetchedAt = state.lastResult.fetchedAt
+        let saved = state.lastResult
+        let windows = GeminiLiveClient.droppingThirdPartyWindows(saved.windows)
+        if !windows.isEmpty {
+            live.seed(LiveUsageResult(
+                windows: windows,
+                planLabel: saved.planLabel,
+                details: saved.details,
+                fetchedAt: saved.fetchedAt
+            ))
+        }
+        persistedFetchedAt = saved.fetchedAt
     }
 
     /// 새 결과가 들어왔을 때만 쓴다.

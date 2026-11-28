@@ -120,7 +120,7 @@ launchctl print gui/$(id -u)/com.daegun.aiusagebar     # 상태 확인
 | **토큰량 · 일별 차트 · 모델 비중** | 로컬 세션 로그 (`~/.claude/projects/**`, `~/.codex/sessions/**`) |
 
 인증에는 Claude Code, Codex, Antigravity CLI가 로그인할 때 저장한 OAuth 토큰을 **읽기만** 해서 쓴다
-(키체인 `Claude Code-credentials`, `~/.codex/auth.json`, 키체인 `gemini` / 계정 `antigravity`). 토큰을 갱신하지는 않는다 —
+(키체인 `Claude Code-credentials`, `~/.codex/auth.json`, `~/.gemini/antigravity-cli/antigravity-oauth-token`). 토큰을 갱신하지는 않는다 —
 refresh token을 회전시키면 각 도구 자신의 세션이 깨질 수 있다. 이 원칙은 아래에서 한 번 더
 중요해진다. 키체인 접근이 유지되는 것 자체가 **Claude Code 자신의 쓰기**에 기대고 있다.
 
@@ -281,8 +281,6 @@ Gemini는 Antigravity CLI(`agy`)의 한도를 보여준다. 로컬 로그 집계
 Gemini (Antigravity) · Google AI Pro
   ░░░░░░░░░░░░░░  4%  5시간 (Gemini) · 4시간 44분 후 리셋
   ░░░░░░░░░░░░░░  1%  주간 (Gemini) · 6일 18시간 후 리셋
-  ░░░░░░░░░░░░░░  0%  5시간 (Claude·GPT)
-  ░░░░░░░░░░░░░░  0%  주간 (Claude·GPT)
   ░░░░░░░░░░░░░░  3%  주간 (Argon) · 6일 23시간 후 리셋
 ```
 
@@ -293,13 +291,21 @@ Gemini (Antigravity) · Google AI Pro
 토큰 비용에 비례해 깎인다. Gemini 4 Argon은 **주간 한도 하나만 있는 세 번째 풀**이다. 응답의 설명은
 "For paid Pro plans, Argon quota is separate"이고, 실제로 Argon으로 프롬프트 하나를 보내면 Argon 주간만
 줄고 Gemini 풀은 그대로다(2026-10-16 실측). 그래서 이름에 Gemini가 들어가도 Gemini 풀로 묶지 않고
-"Argon"으로 따로 보여준다. Claude·GPT와 Argon 풀은 0%여도 늘 보여준다 — 별도 풀이라 일부러 골라 쓰는
-사람에게는 그쪽 숫자가 본론이다. 메뉴바 숫자는 Gemini 풀의 5시간 사용률이다.
+"Argon"으로 따로 보여준다. Argon 풀은 0%여도 늘 보여준다 — 별도 풀이라 일부러 골라 쓰는 사람에게는
+그쪽 숫자가 본론이다. 메뉴바 숫자는 Gemini 풀의 5시간 사용률이고, 응답 순서가 바뀌어도 Gemini 풀을 맨 앞에 둔다.
+
+**이 칸은 구글 모델 풀만 보여준다.** Claude·GPT 같은 타사 모델 풀은 응답에 있어도 버린다. 판정 근거는
+그룹 설명의 모델 목록("Models within this group: …")이 먼저이고, 목록이 없으면 그룹 이름·버킷 ID(구글 풀은
+`gemini-`, 타사 풀은 `3p-`로 시작)에서 표식을 찾는다. 타사 표식이 하나라도 있으면 버리고, **근거가 전혀 없는
+그룹도 버린다** — 이름이 바뀐 타사 풀이 소리 없이 섞여 메뉴바 대표값을 차지하는 것보다 빠지는 편이 낫다.
+그룹이 왔는데 전부 걸러지면 "구글 모델 한도가 응답에 없음"으로 드러난다. 이 정책 전에 저장된 마지막 관측
+(`state-gemini.json`)에 남은 Claude·GPT 줄은 읽을 때 걷어내고, 다음 실시간 조회가 성공하면 파일도 덮인다.
 
 **어떤 풀이 오는지는 User-Agent의 클라이언트 버전이 정한다.** 서버는 `antigravity/cli/<버전>`을 읽고 그 버전이
 아는 그룹만 준다. 버전이 없거나 1.0.0이면 Claude·GPT만, 1.2.0이면 Gemini까지, 1.3.5부터 Argon까지 온다.
 빈 그룹은 오류가 아니라서 실패로 드러나지 않는다 — 버전 없이 보내던 동안 Gemini 풀이 조용히 빠지고 메뉴바
-숫자가 Claude·GPT 5시간으로 바뀌어 있었다. 위젯은 `AIUsageBar antigravity/cli/1.3.6`을 보낸다
+숫자가 Claude·GPT 5시간으로 바뀌어 있었다(지금은 타사 풀을 버리므로 같은 상황이면 "구글 모델 한도가 응답에
+없음" 오류가 난다). 위젯은 `AIUsageBar antigravity/cli/1.3.6`을 보낸다
 (`GeminiLiveClient.clientVersion`). agy 업데이트 뒤 `agy -p /usage`에 드롭다운에 없는 그룹이 보이면 이 값을 올린다.
 설치된 agy에 버전을 묻지 않는 건, 위젯은 다른 도구의 상태를 읽기만 하고 agy는 실행될 때마다 업데이트를 확인하기
 때문이다.
@@ -317,18 +323,23 @@ Gemini (Antigravity) · Google AI Pro
 
 #### 토큰
 
-로그인 키체인의 generic password, 서비스 `gemini` / 계정 `antigravity`다. agy는 zalando/go-keyring을
-쓰고, 이 라이브러리는 `/usr/bin/security add-generic-password -U`로 저장한다. 값은 `go-keyring-base64:`
-뒤에 base64로 감싼 JSON이다.
+agy 1.5부터는 **파일** `~/.gemini/antigravity-cli/antigravity-oauth-token`(권한 600)에 쓴다. 포장 없는 평문
+JSON이고 모양은 아래 키체인 값과 같다(`token.access_token`, `token.expiry` 등). 위젯은 이 파일을 먼저 읽고,
+파일이 없거나 해석이 안 될 때만 키체인으로 물러난다. 600바이트 남짓이라 캐시하지 않고 조회할 때마다 읽으므로
+agy가 다시 쓰면 다음 주기에 새 토큰이 붙는다. 창을 띄울 일이 없어 키체인 백오프와도 무관하다. 1.5로 올리면
+키체인 항목은 더 생기지 않는다 — 파일을 모르던 위젯이 로그인해 있는데도 "로그인 정보를 찾지 못했습니다"를 띄운
+원인이다. 이제 그 문구는 파일도 키체인 항목도 없을 때만 나온다(파일이 있는데 깨졌으면 그렇다고 알린다).
 
+1.5 이전 agy는 로그인 키체인의 generic password, 서비스 `gemini` / 계정 `antigravity`에 썼다. zalando/go-keyring이
+`/usr/bin/security add-generic-password -U`로 저장하고, 값은 `go-keyring-base64:` 뒤에 base64로 감싼 JSON이다.
 읽는 방법은 Claude와 같다([키체인을 어떻게 읽는가](#키체인을-어떻게-읽는가)). 차이는 자가 복구조차 필요
 없다는 것이다. 항목을 만든 주체가 처음부터 `security`라서 ACL의 decrypt 허용 앱이 `/usr/bin/security (OK)`
 하나, partition list가 `apple-tool:`이다. agy가 토큰을 갱신해 다시 써도 그대로임을 확인했다.
 
-**access token 수명은 1시간이고 agy가 실행될 때만 갱신된다.** agy는 시작할 때 만료된 토큰을 갱신해 키체인에
+**access token 수명은 1시간이고 agy가 실행될 때만 갱신된다.** agy는 시작할 때 만료된 토큰을 갱신해 저장소에
 다시 쓴다(실측). 위젯은 원칙대로 토큰을 갱신하지 않고 refresh token은 꺼내지도 않는다. 그래서:
 
-- 만료된 걸 알면 네트워크를 타지 않는다. 5분마다 키체인만 다시 읽다가, agy가 갱신해 두면 다음 주기에 붙는다.
+- 만료된 걸 알면 네트워크를 타지 않는다. 5분마다 토큰 파일(옛 agy는 키체인)만 다시 읽다가, agy가 갱신해 두면 다음 주기에 붙는다.
 - 그동안은 마지막 실측값을 "마지막 관측" 배지와 "HH:mm 기준"으로 보여주고, 상세에
   "실시간 조회: 토큰 만료 · agy 실행 시 재개"를 띄운다. agy를 안 쓰는 동안에는 사용량도 늘지 않으니 대개
   그대로 맞다. 리셋 시각이 지난 창은 0%로 내린다.
@@ -463,7 +474,7 @@ Xcode 프로젝트는 없다. SwiftPM만으로 `.app` 번들까지 만든다 (`s
 - **Gemini는 agy를 한 시간 넘게 안 쓰면 실시간 조회가 멈춘다.** 토큰 수명이 1시간이고 agy만 갱신한다.
   그동안은 마지막 실측값을 보여주는데, Antigravity IDE처럼 같은 계정의 다른 곳에서 쓴 양은 그 값에
   반영되지 않는다. agy를 한 번 실행하면 다음 주기에 붙는다. agy가 한 시간 넘게 **계속 떠 있을 때**
-  갱신한 토큰을 키체인에 다시 쓰는지는 아직 확인하지 못했다(시작할 때 쓰는 것만 확인했다).
+  갱신한 토큰을 토큰 파일에 다시 쓰는지는 아직 확인하지 못했다(시작할 때 쓰는 것만 확인했다).
 - **Gemini에는 토큰 집계·일별 차트·모델 비중이 없다.** agy의 대화 기록
   (`~/.gemini/antigravity-cli/conversations/*.db`)이 SQLite 안의 protobuf라 읽지 않는다.
 - **Gemini 조회는 User-Agent 검사에 기대고 있다.** 서버가 검사를 바꾸면 403으로 실패하고 마지막 관측값으로

@@ -148,6 +148,202 @@ final class GeminiTests: XCTestCase {
         XCTAssertTrue(credentials.isExpired(at: base.addingTimeInterval(3600)))
     }
 
+    // MARK: - 토큰 파일 (agy 1.5~)
+
+    /// agy 1.5가 `~/.gemini/antigravity-cli/antigravity-oauth-token`에 쓰는 평문 JSON과 같은 모양.
+    private static func tokenFileJSON(accessToken: String = "ya29.file-access", expiry: String) -> String {
+        """
+        {"token":{"access_token":"\(accessToken)","token_type":"Bearer","refresh_token":"1//file-refresh",\
+        "expiry":"\(expiry)","expires_in":3599},"auth_method":"consumer","id_token_email":"someone@example.com"}
+        """
+    }
+
+    func testParseGeminiTokenFileReadsAgy15Format() throws {
+        let json = Self.tokenFileJSON(expiry: "2026-10-09T18:40:00.185665+09:00")
+        let credentials = try XCTUnwrap(Credentials.parseGeminiTokenFile(Data(json.utf8)))
+        XCTAssertEqual(credentials.accessToken, "ya29.file-access")
+        let expiresAt = try XCTUnwrap(credentials.expiresAt)
+        XCTAssertEqual(expiresAt.timeIntervalSince1970, Self.expectedExpiry.timeIntervalSince1970, accuracy: 0.000_001)
+    }
+
+    /// Go는 소수가 0이면 소수점째로 빼고, UTC면 `Z`를 쓴다. 어느 꼴이든 같은 순간이어야 한다.
+    func testParseGeminiTokenFileReadsExpiryVariants() throws {
+        let whole = Self.utc("2026-10-09T09:40:00Z")
+        let cases: [(String, Date)] = [
+            ("2026-10-09T18:40:00+09:00", whole),                                  // 소수 없음 + 오프셋
+            ("2026-10-09T09:40:00Z", whole),                                       // 소수 없음 + Z
+            ("2026-10-09T09:40:00.185665Z", Self.expectedExpiry),                  // 소수 + Z
+            ("2026-10-09T04:10:00.185665-05:30", Self.expectedExpiry),             // 소수 + 음수 오프셋
+        ]
+        for (text, expected) in cases {
+            let data = Data(Self.tokenFileJSON(expiry: text).utf8)
+            let expiresAt = try XCTUnwrap(Credentials.parseGeminiTokenFile(data)?.expiresAt, text)
+            XCTAssertEqual(expiresAt.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.000_001, text)
+        }
+    }
+
+    func testParseGeminiTokenFileRejectsBrokenJSONAndMissingFields() {
+        let rejected = [
+            "",
+            "{",
+            "garbage",
+            "[]",
+            "{}",
+            #"{"access_token":"top-level-is-not-the-shape"}"#,
+            #"{"token":"not-an-object"}"#,
+            #"{"token":{}}"#,
+            #"{"token":{"access_token":""}}"#,
+            #"{"token":{"access_token":42}}"#,
+            #"{"token":{"refresh_token":"1//only-refresh","expiry":"2026-10-09T09:40:00Z"}}"#,
+            // 키체인 값의 포장은 파일 형식이 아니다.
+            "go-keyring-base64:" + Data(Self.tokenJSON.utf8).base64EncodedString(),
+        ]
+        for text in rejected {
+            XCTAssertNil(Credentials.parseGeminiTokenFile(Data(text.utf8)), text)
+        }
+    }
+
+    /// 만료 시각이 없거나 읽을 수 없으면 토큰은 살리고 만료만 모르는 것으로 둔다(키체인 형식과 같은 규칙).
+    func testParseGeminiTokenFileWithoutUsableExpiryKeepsToken() throws {
+        for json in [
+            #"{"token":{"access_token":"t"}}"#,
+            #"{"token":{"access_token":"t","expiry":"not a date"}}"#,
+            #"{"token":{"access_token":"t","expiry":"0001-01-01T00:00:00Z"}}"#,
+        ] {
+            let credentials = try XCTUnwrap(Credentials.parseGeminiTokenFile(Data(json.utf8)), json)
+            XCTAssertEqual(credentials.accessToken, "t")
+            XCTAssertNil(credentials.expiresAt, json)
+        }
+    }
+
+    // MARK: - 토큰 파일 → 키체인 순서
+
+    /// 테스트마다 쓰고 지우는 임시 디렉터리. 실제 `~/.gemini`는 건드리지 않는다.
+    private func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GeminiTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    /// 키체인을 실제로 읽지 않는 대역. 불렸는지와 받은 안내 문구를 기록한다.
+    private final class KeychainStub {
+        private(set) var missingMessages: [String] = []
+        private let result: Result<Credentials.Gemini, LiveUsageError>
+
+        init(_ result: Result<Credentials.Gemini, LiveUsageError>) {
+            self.result = result
+        }
+
+        /// 실제 키체인처럼 항목이 없으면 받은 문구로 실패한다.
+        static func itemNotFound() -> KeychainStub {
+            KeychainStub(.failure(.credentialsUnavailable("<항목 없음>")))
+        }
+
+        func read(missingMessage: String) throws -> Credentials.Gemini {
+            missingMessages.append(missingMessage)
+            switch result {
+            case .success(let credentials): return credentials
+            case .failure(.credentialsUnavailable("<항목 없음>")): throw LiveUsageError.credentialsUnavailable(missingMessage)
+            case .failure(let error): throw error
+            }
+        }
+    }
+
+    private func readGemini(tokenFile: URL, keychain: KeychainStub, now: Date? = nil) throws -> Credentials.Gemini {
+        try Credentials.gemini(now: now ?? base, tokenFile: tokenFile, keychain: keychain.read(missingMessage:))
+    }
+
+    func testGeminiReadsTokenFileWithoutTouchingKeychain() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("antigravity-oauth-token")
+        try Data(Self.tokenFileJSON(expiry: "2026-10-09T18:40:00.185665+09:00").utf8).write(to: file)
+        let keychain = KeychainStub(.success(Credentials.Gemini(accessToken: "from-keychain", expiresAt: nil)))
+
+        let credentials = try readGemini(tokenFile: file, keychain: keychain)
+
+        XCTAssertEqual(credentials.accessToken, "ya29.file-access")
+        XCTAssertTrue(keychain.missingMessages.isEmpty, "파일을 읽었으면 키체인을 두드리면 안 된다")
+    }
+
+    /// agy가 파일을 다시 쓰면 다음 조회가 곧바로 새 토큰을 집는다. 파일 쪽은 캐시하지 않는다.
+    func testGeminiPicksUpRewrittenTokenFile() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("antigravity-oauth-token")
+        let keychain = KeychainStub.itemNotFound()
+
+        try Data(Self.tokenFileJSON(accessToken: "first", expiry: "2026-10-09T18:40:00+09:00").utf8).write(to: file)
+        XCTAssertEqual(try readGemini(tokenFile: file, keychain: keychain).accessToken, "first")
+
+        try Data(Self.tokenFileJSON(accessToken: "second", expiry: "2026-10-09T19:40:00+09:00").utf8).write(to: file)
+        XCTAssertEqual(try readGemini(tokenFile: file, keychain: keychain).accessToken, "second")
+        XCTAssertTrue(keychain.missingMessages.isEmpty)
+    }
+
+    /// 만료된 토큰은 "로그인 정보 없음"이 아니다. 그대로 돌려줘야 조회기가 `.tokenExpired`
+    /// ("agy를 한 번 실행하면 다시 붙습니다")로 구분해 알린다.
+    func testGeminiReturnsExpiredFileTokenInsteadOfFallingBack() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("antigravity-oauth-token")
+        try Data(Self.tokenFileJSON(expiry: "2026-10-09T08:00:00Z").utf8).write(to: file)
+        let keychain = KeychainStub(.success(Credentials.Gemini(accessToken: "from-keychain", expiresAt: nil)))
+
+        let credentials = try readGemini(tokenFile: file, keychain: keychain, now: base)
+
+        XCTAssertEqual(credentials.accessToken, "ya29.file-access")
+        XCTAssertTrue(credentials.isExpired(at: base))
+        XCTAssertTrue(keychain.missingMessages.isEmpty)
+    }
+
+    /// 옛 agy 사용자: 파일이 없으면 키체인으로 물러난다.
+    func testGeminiFallsBackToKeychainWhenTokenFileIsMissing() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("antigravity-oauth-token")
+        let keychain = KeychainStub(.success(Credentials.Gemini(accessToken: "from-keychain", expiresAt: nil)))
+
+        XCTAssertEqual(try readGemini(tokenFile: file, keychain: keychain).accessToken, "from-keychain")
+        XCTAssertEqual(keychain.missingMessages, [Credentials.geminiNotFoundMessage])
+    }
+
+    /// 파일도 키체인 항목도 없을 때만 "찾지 못했습니다"이고, 안내는 실제 할 일(agy 실행)을 가리킨다.
+    func testGeminiReportsNotFoundOnlyWhenFileAndKeychainAreBothMissing() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("no-such-dir/antigravity-oauth-token")
+
+        XCTAssertThrowsError(try readGemini(tokenFile: file, keychain: .itemNotFound())) { error in
+            XCTAssertEqual(error as? LiveUsageError, .credentialsUnavailable(Credentials.geminiNotFoundMessage))
+        }
+        XCTAssertTrue(Credentials.geminiNotFoundMessage.contains("로그인 정보를 찾지 못했습니다"))
+        XCTAssertTrue(Credentials.geminiNotFoundMessage.contains("agy를 실행해 로그인"))
+    }
+
+    /// 파일이 깨졌으면 키체인을 한 번 보고, 거기도 없으면 "찾지 못했습니다"가 아니라 파일 문제를 알린다.
+    func testGeminiReportsBrokenTokenFileRatherThanNotFound() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("antigravity-oauth-token")
+        try Data(#"{"token":{"refresh_token":"1//only-refresh"}}"#.utf8).write(to: file)
+
+        for keychain in [KeychainStub.itemNotFound(), KeychainStub(.failure(.credentialsUnavailable("키체인 접근이 거부됐습니다")))] {
+            XCTAssertThrowsError(try readGemini(tokenFile: file, keychain: keychain)) { error in
+                guard case .credentialsUnavailable(let message)? = error as? LiveUsageError else {
+                    return XCTFail("자격증명 오류여야 한다: \(error)")
+                }
+                XCTAssertTrue(message.contains("토큰 파일"), message)
+                XCTAssertFalse(message.contains("로그인 정보를 찾지 못했습니다"), message)
+            }
+            XCTAssertEqual(keychain.missingMessages.count, 1, "키체인으로 한 번은 물러나야 한다")
+        }
+
+        // 키체인에 옛 토큰이 남아 있으면 그걸 쓴다.
+        let legacy = KeychainStub(.success(Credentials.Gemini(accessToken: "from-keychain", expiresAt: nil)))
+        XCTAssertEqual(try readGemini(tokenFile: file, keychain: legacy).accessToken, "from-keychain")
+    }
+
+    /// 경로에 파일이 아닌 게 있으면(읽기 실패) 없는 것과 구분한다.
+    func testUnreadableTokenFileIsNotTreatedAsMissing() throws {
+        let directory = try makeTemporaryDirectory()
+        guard case .unusable(let message) = Credentials.readGeminiTokenFile(at: directory) else {
+            return XCTFail("디렉터리는 읽기 실패여야 한다")
+        }
+        XCTAssertTrue(message.contains("토큰 파일을 읽지 못했습니다"), message)
+        XCTAssertEqual(Credentials.readGeminiTokenFile(at: directory.appendingPathComponent("absent")), .missing)
+    }
+
     // MARK: - 타임스탬프 (오프셋)
 
     func testISO8601ParsesOffsetWithMicroseconds() throws {
@@ -206,8 +402,13 @@ final class GeminiTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
     }
 
-    private static func summary(buckets: [[String: Any]], group: String = "Gemini Models") -> [String: Any] {
-        let entry: [String: Any] = ["displayName": group, "buckets": buckets]
+    private static func summary(
+        buckets: [[String: Any]],
+        group: String = "Gemini Models",
+        description: String? = nil
+    ) -> [String: Any] {
+        var entry: [String: Any] = ["displayName": group, "buckets": buckets]
+        entry["description"] = description
         return ["groups": [entry]]
     }
 
@@ -215,17 +416,13 @@ final class GeminiTests: XCTestCase {
         let windows = GeminiLiveClient.windows(fromSummary: try Self.object(Self.fixture))
 
         // 첫 창이 메뉴바 대표값이다. 응답은 주간을 먼저 주지만 Gemini 5시간이 맨 앞이어야 한다.
-        XCTAssertEqual(windows.map(\.label), ["5시간 (Gemini)", "주간 (Gemini)", "5시간 (Claude·GPT)", "주간 (Claude·GPT)"])
+        // Claude·GPT 그룹은 타사 모델 풀이라 응답에 있어도 버린다.
+        XCTAssertEqual(windows.map(\.label), ["5시간 (Gemini)", "주간 (Gemini)"])
         XCTAssertEqual(windows[0].percent, 1.01, accuracy: 0.000_001)
         XCTAssertEqual(windows[1].percent, 0.8505, accuracy: 0.000_001)
-        XCTAssertEqual(windows[2].percent, 0)
-        XCTAssertEqual(windows[3].percent, 0)
 
         XCTAssertEqual(windows[0].resetsAt, Self.utc("2026-10-09T13:41:03Z"))
         XCTAssertEqual(windows[1].resetsAt, Self.utc("2026-10-16T08:41:03Z"))
-        // 안 쓴 버킷의 resetTime은 조회할 때마다 미끄러지는 값이라 버린다.
-        XCTAssertNil(windows[2].resetsAt)
-        XCTAssertNil(windows[3].resetsAt)
     }
 
     /// agy 1.3.6과 같은 클라이언트 버전을 보냈을 때의 실제 응답 사본(2026-10-16, Argon을 한 번 쓴 직후).
@@ -271,16 +468,116 @@ final class GeminiTests: XCTestCase {
     func testArgonIsItsOwnWindow() throws {
         let windows = GeminiLiveClient.windows(fromSummary: try Self.object(Self.argonFixture))
 
-        XCTAssertEqual(
-            windows.map(\.label),
-            ["5시간 (Gemini)", "주간 (Gemini)", "5시간 (Claude·GPT)", "주간 (Claude·GPT)", "주간 (Argon)"]
-        )
+        // Argon은 구글 모델이라 남고, 사이에 있던 Claude·GPT 그룹만 빠진다.
+        XCTAssertEqual(windows.map(\.label), ["5시간 (Gemini)", "주간 (Gemini)", "주간 (Argon)"])
         XCTAssertEqual(Set(windows.map(\.label)).count, windows.count)
 
         let argon = try XCTUnwrap(windows.last)
         XCTAssertEqual(argon.percent, 0.32043, accuracy: 0.000_01)
         XCTAssertEqual(argon.resetsAt, Self.utc("2026-10-23T00:11:47Z"))
         XCTAssertEqual(windows[0].percent, 0)
+        // 안 쓴 버킷의 resetTime은 조회할 때마다 미끄러지는 값이라 버린다.
+        XCTAssertNil(windows[0].resetsAt)
+        XCTAssertNil(windows[1].resetsAt)
+    }
+
+    // MARK: - 구글 모델 그룹만
+
+    private static func group(
+        _ displayName: String?,
+        description: String? = nil,
+        bucketIDs: [String] = ["x-5h"]
+    ) -> [String: Any] {
+        var group: [String: Any] = [
+            "buckets": bucketIDs.map { ["bucketId": $0, "window": "5h", "remainingFraction": 0.5] as [String: Any] },
+        ]
+        group["displayName"] = displayName
+        group["description"] = description
+        return group
+    }
+
+    /// 이름이 조금 바뀌어도 모델 목록·이름·버킷 ID 중 어디서든 표식을 찾아 판정한다.
+    func testGoogleModelGroupDetection() {
+        let kept: [(String, [String: Any])] = [
+            ("현행 Gemini", Self.group("Gemini Models", description: "Models within this group: Gemini Flash, Gemini Pro")),
+            ("현행 Argon", Self.group(
+                "Gemini 4 Argon",
+                description: "For paid Pro plans, Argon quota is separate.",
+                bucketIDs: ["gemini-argon-wtu-weekly"]
+            )),
+            ("이름이 바뀐 Gemini", Self.group("Gemini models v2")),
+            ("모델 목록만 구글", Self.group("Frontier", description: "Models within this group: Gemini 5 Ultra")),
+            ("목록 문구가 바뀌어도 이름 표식", Self.group("Fast lane", description: "Includes: Gemma 4")),
+            ("이름 없이 버킷 ID만", Self.group(nil, bucketIDs: ["gemini-5h"])),
+            ("Argon만 남은 이름", Self.group("Argon")),
+            ("숫자가 붙은 표식", Self.group("Gemini2 family")),
+        ]
+        for (name, group) in kept {
+            XCTAssertTrue(GeminiLiveClient.isGoogleModelGroup(group), name)
+        }
+
+        let dropped: [(String, [String: Any])] = [
+            ("현행 Claude·GPT", Self.group(
+                "Claude and GPT models",
+                description: "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS",
+                bucketIDs: ["3p-weekly", "3p-5h"]
+            )),
+            ("이름이 바뀐 타사 풀", Self.group("Partner models", description: "Models within this group: Claude Opus 5, GPT5")),
+            ("이름 없이 3p 버킷", Self.group(nil, bucketIDs: ["3p-5h"])),
+            ("타사 회사 이름", Self.group("Anthropic & OpenAI")),
+            ("섞인 풀", Self.group("Mixed", description: "Models within this group: Gemini Pro, Claude Sonnet")),
+            ("근거가 전혀 없음", Self.group("Experimental")),
+            ("빈 그룹", Self.group(nil, bucketIDs: ["x-5h"])),
+        ]
+        for (name, group) in dropped {
+            XCTAssertFalse(GeminiLiveClient.isGoogleModelGroup(group), name)
+        }
+    }
+
+    /// 모델 목록이 있으면 그게 우선이다. 목록이 구글 모델뿐이면 버킷 ID에 섞인 낯선 단어 때문에 버리지 않는다.
+    func testModelListOutranksOtherHints() {
+        let group = Self.group("Gemini Models", description: "Models within this group: Gemini Flash", bucketIDs: ["3p-legacy-5h"])
+        XCTAssertTrue(GeminiLiveClient.isGoogleModelGroup(group))
+        XCTAssertEqual(GeminiLiveClient.modelList(inDescription: "Models within this group: A, B ,C"), ["A", "B", "C"])
+        XCTAssertNil(GeminiLiveClient.modelList(inDescription: "For paid Pro plans, Argon quota is separate."))
+    }
+
+    /// 단어 단위로 비교한다. 표식 뒤에 글자가 이어지면 다른 단어다.
+    func testVendorMatchesWholeWordsOrTrailingDigits() {
+        XCTAssertEqual(GeminiLiveClient.vendor(of: ["GPT5"]), .thirdParty)
+        XCTAssertEqual(GeminiLiveClient.vendor(of: ["주간 (Claude·GPT)"]), .thirdParty)
+        XCTAssertEqual(GeminiLiveClient.vendor(of: ["grokking the limits"]), .unknown)
+        XCTAssertEqual(GeminiLiveClient.vendor(of: ["Geminis"]), .unknown)
+        XCTAssertEqual(GeminiLiveClient.vendor(of: ["5시간 (Gemini)"]), .google)
+        XCTAssertEqual(GeminiLiveClient.vendor(of: ["5시간"]), .unknown)
+    }
+
+    /// 응답 순서가 바뀌어도 메뉴바 대표값(첫 창)은 Gemini 5시간이다. 나머지 그룹은 응답 순서를 따른다.
+    func testMainGeminiGroupLeadsRegardlessOfResponseOrder() throws {
+        var summary = try Self.object(Self.argonFixture)
+        let groups = try XCTUnwrap(summary["groups"] as? [[String: Any]])
+        summary["groups"] = Array(groups.reversed())  // Argon, Claude·GPT, Gemini
+
+        let windows = GeminiLiveClient.windows(fromSummary: summary)
+        XCTAssertEqual(windows.map(\.label), ["5시간 (Gemini)", "주간 (Gemini)", "주간 (Argon)"])
+    }
+
+    /// 그룹은 왔는데 전부 타사면 빈 응답과 다른 문구로 실패한다. 서버가 구글 그룹 이름을 바꿨다는 신호다.
+    func testOnlyThirdPartyGroupsIsDistinctDecodeError() throws {
+        let summary: [String: Any] = ["groups": [Self.group("Claude and GPT models", bucketIDs: ["3p-5h"])]]
+        XCTAssertTrue(GeminiLiveClient.windows(fromSummary: summary).isEmpty)
+        XCTAssertThrowsError(try GeminiLiveClient.nonEmptyWindows(fromSummary: summary)) { error in
+            XCTAssertEqual(error as? LiveUsageError, .decode("구글 모델 한도가 응답에 없음"))
+        }
+    }
+
+    func testDroppingThirdPartyWindowsFromSavedLabels() {
+        let saved = ["5시간 (Gemini)", "주간 (Gemini)", "5시간 (Claude·GPT)", "주간 (Claude·GPT)", "주간 (Argon)", "5시간"]
+            .map { LiveLimitWindow(label: $0, percent: 1, resetsAt: nil) }
+        XCTAssertEqual(
+            GeminiLiveClient.droppingThirdPartyWindows(saved).map(\.label),
+            ["5시간 (Gemini)", "주간 (Gemini)", "주간 (Argon)", "5시간"]
+        )
     }
 
     /// proto3 JSON은 0인 필드를 생략한다. 한도를 다 쓴 버킷에는 remainingFraction이 없다.
@@ -323,7 +620,8 @@ final class GeminiTests: XCTestCase {
                 ["bucketId": "d", "window": "daily", "remainingFraction": 0.5],
                 ["bucketId": "h", "window": "5h", "remainingFraction": 0.5],
             ],
-            group: "Open Models"
+            group: "Open Models",
+            description: "Models within this group: Gemma 4"
         )
         let labels = GeminiLiveClient.windows(fromSummary: summary).map(\.label)
         XCTAssertEqual(labels, ["5시간 (Open)", "일간 (Open)", "주간 (Open)", "Monthly Limit (Open)"])
@@ -337,7 +635,6 @@ final class GeminiTests: XCTestCase {
 
     func testGroupLabels() {
         XCTAssertEqual(GeminiLiveClient.groupLabel("Gemini Models"), "Gemini")
-        XCTAssertEqual(GeminiLiveClient.groupLabel("Claude and GPT models"), "Claude·GPT")
         XCTAssertEqual(GeminiLiveClient.groupLabel("Gemini 4 Argon"), "Argon")
         // 이름에 Gemini가 들어간 새 그룹도 Gemini 풀로 뭉개지 않는다.
         XCTAssertEqual(GeminiLiveClient.groupLabel("Gemini 5 Xenon"), "Gemini 5 Xenon")
@@ -506,7 +803,7 @@ final class GeminiTests: XCTestCase {
         XCTAssertEqual(snapshot.id, .gemini)
         XCTAssertEqual(snapshot.status, .ok)
         XCTAssertEqual(snapshot.planLabel, "Google AI Pro")
-        XCTAssertEqual(snapshot.gauges.count, 4)
+        XCTAssertEqual(snapshot.gauges.map(\.windowLabel), ["5시간 (Gemini)", "주간 (Gemini)"], "Claude·GPT 풀은 보이지 않는다")
         XCTAssertEqual(snapshot.primaryGauge?.windowLabel, "5시간 (Gemini)")
         XCTAssertEqual(snapshot.primaryGauge?.source, .live(fetchedAt: base))
         XCTAssertNil(snapshot.observedAt)
@@ -567,7 +864,7 @@ final class GeminiTests: XCTestCase {
         XCTAssertEqual(fetcher.callCount, 1)
         XCTAssertEqual(snapshot.status, .ok)
         XCTAssertEqual(snapshot.planLabel, "Google AI Pro")
-        XCTAssertEqual(snapshot.gauges.map(\.windowLabel), ["5시간 (Gemini)", "주간 (Gemini)", "5시간 (Claude·GPT)", "주간 (Claude·GPT)"])
+        XCTAssertEqual(snapshot.gauges.map(\.windowLabel), ["5시간 (Gemini)", "주간 (Gemini)"])
         XCTAssertEqual(snapshot.gauges[0].percent, 1.01, accuracy: 0.000_001)
         XCTAssertEqual(snapshot.gauges[0].resetsAt, Self.utc("2026-10-09T13:41:03Z"))
         XCTAssertEqual(snapshot.primaryGauge?.source, .snapshot(observedAt: base))
@@ -578,6 +875,65 @@ final class GeminiTests: XCTestCase {
         try FileManager.default.removeItem(at: stateURL)
         _ = try restarted.snapshot(now: later.addingTimeInterval(10))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
+    }
+
+    /// 구글 모델만 보여주기 전에 저장된 상태 파일. Claude·GPT 창이 Gemini와 Argon 사이에 끼어 있다.
+    private func writeOldStateWithThirdPartyWindows(to url: URL) throws {
+        let fetchedAt = base.timeIntervalSince1970
+        let json = """
+        {"version":1,"lastResult":{"windows":[
+          {"label":"5시간 (Gemini)","percent":10,"resetsAt":\(fetchedAt + 3600)},
+          {"label":"주간 (Gemini)","percent":13,"resetsAt":\(fetchedAt + 86400)},
+          {"label":"5시간 (Claude·GPT)","percent":0},
+          {"label":"주간 (Claude·GPT)","percent":0},
+          {"label":"주간 (Argon)","percent":3,"resetsAt":\(fetchedAt + 86400)}
+        ],"planLabel":"Google AI Pro","details":[],"fetchedAt":\(fetchedAt)}}
+        """
+        try Data(json.utf8).write(to: url)
+    }
+
+    /// 토큰이 죽어 마지막 관측으로 물러날 때도 옛 파일의 Claude·GPT 줄이 되살아나면 안 된다.
+    func testProviderDropsThirdPartyWindowsFromOldSavedState() throws {
+        let stateURL = try temporaryStateURL()
+        try writeOldStateWithThirdPartyWindows(to: stateURL)
+
+        let provider = GeminiProvider(
+            config: AppConfig(),
+            stateURL: stateURL,
+            liveFetcher: ScriptedFetcher([.failure(.tokenExpired)])
+        )
+        XCTAssertEqual(provider.lastObservedAt, base)
+        let later = base.addingTimeInterval(1800)  // 신선도 창(10분)을 넘겨 '마지막 관측'으로 물러난 때
+        provider.primeLiveUsage(now: later)
+        let snapshot = try provider.snapshot(now: later)
+
+        XCTAssertEqual(snapshot.status, .ok)
+        XCTAssertEqual(snapshot.gauges.map(\.windowLabel), ["5시간 (Gemini)", "주간 (Gemini)", "주간 (Argon)"])
+        XCTAssertEqual(snapshot.primaryGauge?.windowLabel, "5시간 (Gemini)")
+        XCTAssertEqual(snapshot.primaryGauge?.source, .snapshot(observedAt: base))
+    }
+
+    /// 다음 실시간 조회가 성공하면 상태 파일도 걸러진 결과로 덮인다.
+    func testNextLiveResultOverwritesOldSavedState() throws {
+        let stateURL = try temporaryStateURL()
+        try writeOldStateWithThirdPartyWindows(to: stateURL)
+        let live = LiveUsageResult(
+            windows: GeminiLiveClient.windows(fromSummary: try Self.object(Self.argonFixture)),
+            planLabel: "Google AI Pro",
+            fetchedAt: base
+        )
+
+        let later = base.addingTimeInterval(600)
+        let provider = GeminiProvider(config: AppConfig(), stateURL: stateURL, liveFetcher: ScriptedFetcher([.success(live)]))
+        provider.primeLiveUsage(now: later)
+
+        struct Saved: Decodable {
+            struct Result: Decodable { let windows: [LiveLimitWindow]; let fetchedAt: Date }
+            let lastResult: Result
+        }
+        let saved = try XCTUnwrap(JSONStore.load(Saved.self, from: stateURL))
+        XCTAssertEqual(saved.lastResult.fetchedAt, later)
+        XCTAssertEqual(saved.lastResult.windows.map(\.label), ["5시간 (Gemini)", "주간 (Gemini)", "주간 (Argon)"])
     }
 
     func testResetCacheForgetsLastObservation() throws {

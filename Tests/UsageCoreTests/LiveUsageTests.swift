@@ -254,7 +254,7 @@ final class LiveUsageTests: XCTestCase {
                 LiveLimitWindow(label: "5시간", percent: 11, resetsAt: nil),
                 LiveLimitWindow(label: "주간", percent: 91, resetsAt: nil),
             ],
-            planLabel: "Max 5x",
+            planLabel: "Max",
             fetchedAt: base
         )
         let provider = ClaudeCodeProvider(
@@ -272,7 +272,7 @@ final class LiveUsageTests: XCTestCase {
         XCTAssertEqual(snapshot.gauges[0].percent, 11)
         XCTAssertEqual(snapshot.gauges[1].percent, 91)
         XCTAssertFalse(snapshot.gauges[0].isEstimate)
-        XCTAssertEqual(snapshot.planLabel, "Max 5x")
+        XCTAssertEqual(snapshot.planLabel, "Max")
         // 실시간이어도 토큰 집계는 로컬 로그에서 계속 나온다.
         XCTAssertEqual(snapshot.tokensToday?.total, 2000)
     }
@@ -321,7 +321,7 @@ final class LiveUsageTests: XCTestCase {
             subscriptionType: "max",
             rateLimitTier: "default_claude_max_5x"
         )
-        XCTAssertEqual(credentials.planLabel, "Max 5x")
+        XCTAssertEqual(credentials.planLabel, "Max", "옛 Max 5x는 2026-10-30부터 Max다")
     }
 
     func testClaudePlanLabelFallsBackToSubscriptionType() {
@@ -369,7 +369,7 @@ final class LiveUsageTests: XCTestCase {
     func testParseClaudeReadsPlainPayload() {
         let credentials = Credentials.parseClaude(Data(Self.claudePayload.utf8))
         XCTAssertEqual(credentials?.accessToken, "sk-ant-oat01-abc")
-        XCTAssertEqual(credentials?.planLabel, "Max 5x")
+        XCTAssertEqual(credentials?.planLabel, "Max")
         XCTAssertEqual(credentials?.expiresAt, Date(timeIntervalSince1970: 1_785_600_000))
     }
 

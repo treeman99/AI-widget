@@ -183,16 +183,7 @@ public struct ClaudeLiveClient: LiveUsageFetching {
             throw LiveUsageError.httpStatus(code)
         }
 
-        // `limits` 배열이 가장 자세하다(세션 / 전체 주간 / 모델별 주간). 없으면 요약 필드로 물러난다.
-        var windows = Self.windows(fromLimits: object["limits"])
-        if windows.isEmpty {
-            if let window = Self.window(from: object["five_hour"], label: "현재 세션 (5시간)") {
-                windows.append(window)
-            }
-            if let window = Self.window(from: object["seven_day"], label: "이번 주 (전체 모델)") {
-                windows.append(window)
-            }
-        }
+        let windows = Self.windows(fromResponse: object)
         guard !windows.isEmpty else {
             throw LiveUsageError.decode("한도 정보가 비어 있음")
         }
@@ -203,6 +194,22 @@ public struct ClaudeLiveClient: LiveUsageFetching {
             details: Self.details(from: object),
             fetchedAt: now
         )
+    }
+
+    /// 응답 전체를 게이지 창으로 바꾼다. 첫 창이 메뉴바 대표값이 된다.
+    ///
+    /// `limits` 배열이 가장 자세하다(세션 / 전체 주간 / 모델별 주간). 없으면 요약 필드로 물러난다.
+    ///
+    /// 창이 빠져도 나머지로 표시한다. Ultra 인증 계정은 5시간 한도가 없다 — 그때 session 항목은
+    /// 아예 없거나 percent가 null이고, `five_hour`는 null이거나 빠진다. 어느 쪽이든 그 창만
+    /// 건너뛰므로 주간이 첫 창, 곧 메뉴바 대표값이 된다.
+    static func windows(fromResponse object: [String: Any]) -> [LiveLimitWindow] {
+        let windows = windows(fromLimits: object["limits"])
+        guard windows.isEmpty else { return windows }
+        return [
+            window(from: object["five_hour"], label: "현재 세션 (5시간)"),
+            window(from: object["seven_day"], label: "이번 주 (전체 모델)"),
+        ].compactMap { $0 }
     }
 
     /// `limits` 배열을 게이지 창으로 바꾼다.

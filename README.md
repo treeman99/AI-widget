@@ -241,6 +241,16 @@ SecKeychainSetUserInteractionAllowed(false)   // 창이 뜰 수 없게 막고 �
 30분간 물러난다 — 5분마다 그 창을 다시 띄우면 없애려던 문제가 형태만 바꿔 되돌아온다.
 드롭다운의 **갱신** 버튼이 5분 스로틀과 30분 백오프를 모두 걷어내고 즉시 다시 시도한다.
 
+### Claude 플랜 이름
+
+배지는 2026-10-30 개편 뒤의 공식 이름(Free / Pro / Max / Ultra, Team, Enterprise)을 쓴다.
+자격증명의 `rateLimitTier`는 옛 이름 그대로라 `default_claude_max_5x`는 **Max**로,
+`default_claude_max_20x`는 **Ultra**로 옮겨 적는다. 식별자 → 이름 표는
+`Sources/UsageCore/ClaudePlan.swift`의 `rules` 한곳에 있고, 새 등급이 생기면 거기만 고친다.
+설정 파일에 남은 옛 라벨("Max 5x", "Max 20x")도 읽을 때 새 이름으로 바뀐다.
+
+인증된 Ultra 계정에는 5시간 한도가 없다. 응답에 5시간 창이 없으면 주간 창이 메뉴바 숫자가 된다.
+
 ### 폴백 3단계
 
 공개 문서화된 API가 아니므로 언제든 바뀔 수 있다. 그래서 조용히 0을 표시하는 대신

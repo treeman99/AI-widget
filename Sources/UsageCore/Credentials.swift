@@ -12,7 +12,7 @@ public enum Credentials {
         public let expiresAt: Date?
         /// "max", "pro" 등.
         public let subscriptionType: String?
-        /// "default_claude_max_5x" 등.
+        /// "default_claude_max_5x" 등. 요금제 이름이 바뀐 뒤(2026-10-30)에도 옛 이름 그대로다.
         public let rateLimitTier: String?
 
         public var isExpired: Bool {
@@ -20,21 +20,9 @@ public enum Credentials {
             return expiresAt <= Date()
         }
 
-        /// "Max 5x" 처럼 사람이 읽는 플랜 이름.
+        /// "Max", "Ultra"처럼 현재 공식 요금제 이름. 식별자 → 이름 표는 `ClaudePlan`에 있다.
         public var planLabel: String? {
-            if let tier = rateLimitTier {
-                // default_claude_max_5x → Max 5x
-                let cleaned = tier
-                    .replacingOccurrences(of: "default_claude_", with: "")
-                    .replacingOccurrences(of: "default_", with: "")
-                if cleaned.hasPrefix("max_") {
-                    return "Max " + cleaned.dropFirst(4).replacingOccurrences(of: "_", with: " ")
-                }
-                if !cleaned.isEmpty, cleaned != "default" {
-                    return cleaned.replacingOccurrences(of: "_", with: " ").capitalized
-                }
-            }
-            return subscriptionType?.capitalized
+            ClaudePlan.label(rateLimitTier: rateLimitTier, subscriptionType: subscriptionType)
         }
     }
 
@@ -125,6 +113,17 @@ public enum Credentials {
         defer { lock.unlock() }
         cachedClaude = nil
         cachedClaudeAt = nil
+    }
+
+    /// 이번 프로세스에서 마지막으로 읽은 Claude 자격증명의 플랜 이름. **키체인을 건드리지 않는다.**
+    ///
+    /// 실시간 조회가 키체인까지 읽고 네트워크에서 실패했을 때도 플랜 배지가 설정 파일의 낡은
+    /// 라벨이 아니라 자격증명을 따르게 하려고 둔다. 플랜은 토큰과 달리 만료되지 않으므로 만료된
+    /// 캐시에서도 꺼낸다.
+    public static var cachedClaudePlanLabel: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedClaude?.planLabel
     }
 
     /// 사용자가 드롭다운의 '갱신'을 눌렀을 때 백오프를 걷어낸다

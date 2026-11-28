@@ -56,8 +56,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// Gemini는 사용자가 고른 적도 없이 영영 꺼진 채다. 디코딩할 때 여기 없는 서비스만 켜고
     /// 목록을 최신으로 맞추므로, 나중에 사용자가 끈 서비스는 계속 꺼져 있다.
     public var knownServices: [ServiceID]
-    /// 구독 플랜 표시용 라벨.
-    public var claudePlanLabel: String
+    /// 자격증명에서 플랜 이름을 얻지 못했을 때만 쓰는 폴백 라벨. nil이면 배지를 달지 않는다.
+    ///
+    /// 예전에는 기본값이 "Max 5x"로 박혀 있었고 기준선을 저장할 때 함께 파일에 남았다. 요금제
+    /// 이름이 바뀐 뒤 그 값이 배지로 새어 나오지 않도록 읽을 때와 넣을 때 모두 `ClaudePlan`으로
+    /// 맞춘다 ("Max 5x" → "Max", "Max 20x" → "Ultra").
+    public var claudePlanLabel: String?
     /// 이 시간(초)보다 오래된 값은 stale로 표시한다.
     public var staleThreshold: TimeInterval
     /// 공식 엔드포인트에서 실제 한도 사용률을 조회할지. 끄면 로컬 로그 추정만 쓴다.
@@ -72,7 +76,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         thresholds: ColorThresholds = ColorThresholds(),
         refreshInterval: TimeInterval = 60,
         enabledServices: [ServiceID] = ServiceID.allCases,
-        claudePlanLabel: String = "Max 5x",
+        claudePlanLabel: String? = nil,
         staleThreshold: TimeInterval = 24 * 3600,
         useLiveAPI: Bool = true,
         liveRefreshInterval: TimeInterval = 300,
@@ -83,7 +87,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.refreshInterval = refreshInterval
         self.enabledServices = enabledServices
         self.knownServices = ServiceID.allCases
-        self.claudePlanLabel = claudePlanLabel
+        self.claudePlanLabel = ClaudePlan.normalizedLabel(claudePlanLabel)
         self.staleThreshold = staleThreshold
         self.useLiveAPI = useLiveAPI
         self.liveRefreshInterval = liveRefreshInterval
@@ -131,7 +135,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
             ? enabled
             : ServiceID.allCases.filter { enabled.contains($0) || unseen.contains($0) }
         knownServices = ServiceID.allCases
-        claudePlanLabel = try container.decodeIfPresent(String.self, forKey: .claudePlanLabel) ?? "Max 5x"
+        claudePlanLabel = ClaudePlan.normalizedLabel(
+            try container.decodeIfPresent(String.self, forKey: .claudePlanLabel)
+        )
         staleThreshold = try container.decodeIfPresent(TimeInterval.self, forKey: .staleThreshold) ?? 24 * 3600
         useLiveAPI = try container.decodeIfPresent(Bool.self, forKey: .useLiveAPI) ?? true
         liveRefreshInterval = try container.decodeIfPresent(TimeInterval.self, forKey: .liveRefreshInterval) ?? 300

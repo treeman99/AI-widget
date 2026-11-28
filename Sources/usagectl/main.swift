@@ -234,7 +234,7 @@ case "config":
     print("""
     설정 파일: \(Paths.configFile.path)
 
-      플랜               : \(config.claudePlanLabel)
+      플랜 (폴백)         : \(config.claudePlanLabel ?? "없음 — 자격증명의 등급을 쓴다")
       기준선 5시간        : \(Format.tokens(Int(config.baselines.fiveHour))) 가중토큰
       기준선 7일          : \(Format.tokens(Int(config.baselines.weekly))) 가중토큰
       자동 캘리브레이션    : \(config.baselines.autoCalibrate ? "켜짐" : "꺼짐")

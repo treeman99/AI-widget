@@ -409,7 +409,7 @@ final class GeminiTests: XCTestCase {
         let config = try Self.decodeConfig(#"{"enabledServices":["claude-code","codex"],"claudePlanLabel":"Max 20x"}"#)
         XCTAssertEqual(config.enabledServices, [.claudeCode, .codex, .gemini])
         XCTAssertEqual(config.knownServices, ServiceID.allCases)
-        XCTAssertEqual(config.claudePlanLabel, "Max 20x")
+        XCTAssertEqual(config.claudePlanLabel, "Ultra", "다른 필드는 살아남고, 옛 플랜 이름은 새 이름으로 읽힌다")
     }
 
     func testLegacyConfigKeepsDisabledServiceOff() throws {

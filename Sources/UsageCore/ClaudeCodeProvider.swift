@@ -43,6 +43,8 @@ public final class ClaudeCodeProvider: UsageProvider {
     public private(set) var lastScan = ScanStats()
     /// 공식 엔드포인트 조회. 성공하면 기준선 추정 대신 실제 사용률을 쓴다.
     private let live: LiveUsageCache
+    /// 이미 읽어 둔 자격증명의 플랜 이름. 키체인을 새로 읽지 않는다. 테스트가 바꿔 끼운다.
+    private let credentialsPlanLabel: @Sendable () -> String?
 
     /// `stateURL`이 nil이면 캐시를 저장하지 않는다(테스트 기본값).
     /// 기본 로그 경로를 쓸 때만 공유 상태 파일을 자동으로 붙인다.
@@ -50,12 +52,14 @@ public final class ClaudeCodeProvider: UsageProvider {
         root: URL = Paths.claudeProjects,
         config: AppConfig = AppConfig.load(),
         stateURL: URL? = nil,
-        liveFetcher: LiveUsageFetching = ClaudeLiveClient()
+        liveFetcher: LiveUsageFetching = ClaudeLiveClient(),
+        credentialsPlanLabel: @escaping @Sendable () -> String? = { Credentials.cachedClaudePlanLabel }
     ) {
         self.root = root
         self.config = config
         self.scanner = NDJSONScanner()
         self.live = LiveUsageCache(fetcher: liveFetcher, interval: config.liveRefreshInterval, label: "claude")
+        self.credentialsPlanLabel = credentialsPlanLabel
         if let stateURL {
             self.stateURL = stateURL
         } else {
@@ -70,6 +74,16 @@ public final class ClaudeCodeProvider: UsageProvider {
 
     /// 마지막 실시간 조회에서 난 오류. 없으면 nil.
     public var liveError: LiveUsageError? { live.lastError }
+
+    /// 드롭다운 배지에 다는 플랜 이름. 자격증명에서 온 이름이 설정 파일의 폴백보다 앞선다.
+    ///
+    /// 자격증명 캐시가 마지막 실시간 결과보다 앞서는 이유: 요금제를 바꾸면 Claude Code가
+    /// 키체인을 새 등급으로 덮어쓰고, 우리는 토큰이 만료될 때 그걸 다시 읽는다. 그 뒤 조회가
+    /// 실패하면 실시간 결과에는 옛 등급이 남아 있다. 설정 파일 값은 둘 다 없을 때만 쓴다 —
+    /// 사용자가 요금제를 바꿔도 저절로 따라가지 않는 값이다.
+    private var planLabel: String? {
+        credentialsPlanLabel() ?? live.result?.planLabel ?? config.claudePlanLabel
+    }
 
     /// 실시간 결과가 도착했을 때 불린다. 임의의 큐에서 불린다.
     public var onLiveUpdate: (@Sendable () -> Void)? {
@@ -254,7 +268,7 @@ public final class ClaudeCodeProvider: UsageProvider {
         let liveGauges = config.useLiveAPI ? live.gauges(now: now, freshWithin: config.staleThreshold) : nil
 
         guard !records.isEmpty || liveGauges != nil else {
-            return ServiceSnapshot(id: id, planLabel: config.claudePlanLabel, status: .noData("세션 기록 없음"))
+            return ServiceSnapshot(id: id, planLabel: planLabel, status: .noData("세션 기록 없음"))
         }
 
         let weekStart = now.addingTimeInterval(-7 * 24 * 3600)
@@ -262,8 +276,9 @@ public final class ClaudeCodeProvider: UsageProvider {
         let dayStart = Calendar.current.startOfDay(for: now)
         let todayRecords = records.inRange(dayStart, now.addingTimeInterval(1))
 
+        // Ultra 인증 계정처럼 5시간 한도가 없으면 실시간 창은 주간부터 시작하고, 첫 게이지인
+        // 주간이 메뉴바 대표값이 된다 (`ClaudeLiveClient.windows(fromResponse:)`).
         let gauges = liveGauges ?? estimateGauges(now: now, weekRecords: weekRecords)
-        let planLabel = live.result?.planLabel ?? config.claudePlanLabel
 
         return ServiceSnapshot(
             id: id,

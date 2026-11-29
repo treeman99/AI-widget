@@ -249,6 +249,11 @@ SecKeychainSetUserInteractionAllowed(false)   // 창이 뜰 수 없게 막고 �
 `Sources/UsageCore/ClaudePlan.swift`의 `rules` 한곳에 있고, 새 등급이 생기면 거기만 고친다.
 설정 파일에 남은 옛 라벨("Max 5x", "Max 20x")도 읽을 때 새 이름으로 바뀐다.
 
+등급은 `~/.claude.json`의 계정 프로필(`oauthAccount.organizationRateLimitTier`)에서 먼저 읽고,
+없을 때만 키체인 자격증명의 `rateLimitTier`를 쓴다. 요금제를 바꾸면 Claude Code는 프로필만
+새 등급으로 다시 받고 키체인 값은 그대로 둔다 — Max → Ultra로 바꾼 뒤에도 키체인은 다음 날까지
+`default_claude_max_5x`였다. 프로필 파일은 수정 시각이 바뀔 때만 다시 읽는다.
+
 인증된 Ultra 계정에는 5시간 한도가 없다. 응답에 5시간 창이 없으면 주간 창이 메뉴바 숫자가 된다.
 
 ### 폴백 3단계

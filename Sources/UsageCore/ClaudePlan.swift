@@ -9,17 +9,19 @@ import Foundation
 /// | Free             | Free      |                                                 |
 /// | Pro              | Pro       |                                                 |
 /// | Max 5x ($100)    | Max       | `default_claude_max_5x` (이 맥에서 실측)        |
-/// | Max 20x ($200)   | Ultra     | `default_claude_max_20x` (추정, 아래 참고)      |
+/// | Max 20x ($200)   | Ultra     | `default_claude_max_20x` (이 맥에서 실측)       |
 ///
 /// Team은 Standard / Premium 좌석으로 나뉘고, 그 위가 Enterprise다.
 ///
 /// 내부 식별자는 옛 이름을 그대로 쓰는 것으로 보인다. 공식 가격 페이지는 Free/Pro/Max/Ultra만
 /// 쓰지만 Ultra 결제 링크의 플랜 ID는 아직 `max_20x`다. 그래서 식별자를 글자 그대로 옮기면
-/// 개편 뒤에는 어디에도 없는 "Max 5x"가 나온다. Ultra 계정의 `rateLimitTier`를 직접 본 적은
-/// 없다 — `max_20x`든 `ultra`가 들어간 새 이름이든 Ultra로 읽히게 해 두었다.
+/// 개편 뒤에는 어디에도 없는 "Max 5x"가 나온다. Ultra로 바꾼 계정의 프로필
+/// (`~/.claude.json`의 `organizationRateLimitTier`)에서 `default_claude_max_20x`를 직접 봤다
+/// (2026-11-29). 나중에 `ultra`가 들어간 새 이름으로 바뀌어도 Ultra로 읽히게 해 두었다.
 ///
 /// **새 등급이 나오면 `rules`만 고친다.** 다른 곳은 이 표를 통해서만 이름을 얻는다
-/// (`Credentials.Claude.planLabel`, `AppConfig.claudePlanLabel`의 정규화).
+/// (`Credentials.claudeAccountPlanLabel`, `Credentials.Claude.planLabel`,
+/// `AppConfig.claudePlanLabel`의 정규화).
 public enum ClaudePlan {
 
     /// 식별자에 이 낱말이 모두 들어 있으면 `name`으로 보여준다.

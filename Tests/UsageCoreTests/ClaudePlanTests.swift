@@ -234,4 +234,53 @@ final class ClaudePlanTests: XCTestCase {
         XCTAssertEqual(snapshot.primaryGauge?.isEstimate, false)
         XCTAssertEqual(snapshot.planLabel, "Ultra")
     }
+
+    // MARK: - ~/.claude.json 계정 프로필
+
+    private func accountJSON(tier: String?) -> Data {
+        let tierValue = tier.map { "\"\($0)\"" } ?? "null"
+        return Data("""
+        {"numStartups": 3, "oauthAccount": {"organizationType": "claude_max",
+         "organizationRateLimitTier": \(tierValue), "userRateLimitTier": null}}
+        """.utf8)
+    }
+
+    func testAccountProfileTierMapsToCurrentName() {
+        XCTAssertEqual(Credentials.parseClaudeAccount(accountJSON(tier: "default_claude_max_20x")), .read(planLabel: "Ultra"))
+        XCTAssertEqual(Credentials.parseClaudeAccount(accountJSON(tier: "default_claude_max_5x")), .read(planLabel: "Max"))
+    }
+
+    func testAccountProfileWithoutTierIsReadButEmpty() {
+        // organizationType만으로는 Max와 Ultra를 가를 수 없으므로 이름을 지어내지 않는다.
+        XCTAssertEqual(Credentials.parseClaudeAccount(accountJSON(tier: nil)), .read(planLabel: nil))
+        XCTAssertEqual(Credentials.parseClaudeAccount(Data(#"{"numStartups": 3}"#.utf8)), .read(planLabel: nil))
+    }
+
+    func testHalfWrittenAccountFileIsUnreadable() {
+        XCTAssertEqual(Credentials.parseClaudeAccount(Data(#"{"oauthAccount": {"organiza"#.utf8)), .unreadable)
+    }
+
+    func testAccountFileFollowsRewritesAndSurvivesHalfWrites() throws {
+        let file = try emptyLogDirectory().appendingPathComponent(".claude.json")
+        func write(_ data: Data, at seconds: TimeInterval) throws {
+            try data.write(to: file)
+            // 같은 초 안에 다시 써도 수정 시각이 바뀌었다고 보이게 직접 박는다.
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: file.path
+            )
+        }
+
+        XCTAssertNil(Credentials.claudeAccountPlanLabel(at: file))  // 아직 파일이 없다
+
+        try write(accountJSON(tier: "default_claude_max_5x"), at: 1_000)
+        XCTAssertEqual(Credentials.claudeAccountPlanLabel(at: file), "Max")
+
+        // 요금제를 바꿔 Claude Code가 프로필을 새로 받았다.
+        try write(accountJSON(tier: "default_claude_max_20x"), at: 2_000)
+        XCTAssertEqual(Credentials.claudeAccountPlanLabel(at: file), "Ultra")
+
+        // 쓰는 도중에 읽혔다: 마지막 이름을 지킨다.
+        try write(Data(#"{"oauthAccount": {"organiza"#.utf8), at: 3_000)
+        XCTAssertEqual(Credentials.claudeAccountPlanLabel(at: file), "Ultra")
+    }
 }

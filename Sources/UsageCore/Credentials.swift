@@ -126,6 +126,86 @@ public enum Credentials {
         return cachedClaude?.planLabel
     }
 
+    // MARK: - Claude Code 계정 프로필 (~/.claude.json)
+
+    /// Claude Code가 계정 프로필을 받아 적어 두는 파일. 토큰은 들어 있지 않다.
+    public static var claudeAccountFile: URL {
+        Paths.home.appendingPathComponent(".claude.json")
+    }
+
+    /// `~/.claude.json`의 계정 프로필에서 읽은 플랜 이름. **키체인을 건드리지 않는다.**
+    ///
+    /// 키체인 자격증명의 `rateLimitTier`는 요금제를 바꿔도 따라오지 않는다. 이 맥에서 Max → Ultra로
+    /// 바꾼 뒤 프로필(`profileFetchedAt` 2026-11-28 20:20)은 이미 `default_claude_max_20x`였지만,
+    /// Claude Code가 이튿날 09:30에 다시 쓴 키체인 항목은 여전히 `default_claude_max_5x`였다.
+    /// 프로필은 Claude Code가 주기적으로 다시 받으므로 키체인보다 이쪽을 먼저 믿는다.
+    ///
+    /// 파일은 Claude Code가 수시로 다시 쓰는 수백 KB짜리라 수정 시각이 같으면 지난 결과를 쓴다.
+    /// 쓰는 도중에 읽어 JSON이 깨져 있으면 마지막으로 읽은 이름을 돌려주고 다음에 다시 읽는다.
+    public static var claudeAccountPlanLabel: String? {
+        claudeAccountPlanLabel(at: claudeAccountFile)
+    }
+
+    static func claudeAccountPlanLabel(at url: URL) -> String? {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+
+        lock.lock()
+        let cached = cachedAccountPlan?.url == url ? cachedAccountPlan : nil
+        lock.unlock()
+        if let cached, cached.modified == modified {
+            return cached.label
+        }
+
+        guard let data = try? Data(contentsOf: url) else {
+            // 파일이 없다. 로그인한 적이 없거나 Claude Code를 지웠다.
+            storeAccountPlan(AccountPlanCache(url: url, modified: modified, label: nil))
+            return nil
+        }
+        switch parseClaudeAccount(data) {
+        case .read(let label):
+            storeAccountPlan(AccountPlanCache(url: url, modified: modified, label: label))
+            return label
+        case .unreadable:
+            return cached?.label
+        }
+    }
+
+    enum ClaudeAccountRead: Equatable {
+        /// JSON으로 읽혔다. 등급이 없으면(로그아웃, API 키 사용) nil.
+        case read(planLabel: String?)
+        /// JSON으로 읽히지 않았다. Claude Code가 쓰는 도중일 수 있다.
+        case unreadable
+    }
+
+    /// `~/.claude.json` 바이트에서 플랜 이름을 뽑는다. 디스크 없이 테스트할 수 있도록 순수 함수로 둔다.
+    ///
+    /// `oauthAccount.organizationRateLimitTier`만 본다. 키체인의 `rateLimitTier`와 같은 식별자
+    /// (`default_claude_max_20x`)라 같은 표로 읽힌다. `userRateLimitTier`도 있지만 이 맥에서는
+    /// null이라 뜻을 확인하지 못했다. `organizationType`(`claude_max`)은 Max와 Ultra를 가르지
+    /// 못하므로 쓰지 않는다.
+    static func parseClaudeAccount(_ data: Data) -> ClaudeAccountRead {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .unreadable
+        }
+        let account = root["oauthAccount"] as? [String: Any]
+        let tier = account?["organizationRateLimitTier"] as? String
+        return .read(planLabel: ClaudePlan.label(rateLimitTier: tier, subscriptionType: nil))
+    }
+
+    private struct AccountPlanCache {
+        let url: URL
+        let modified: Date?
+        let label: String?
+    }
+
+    private static var cachedAccountPlan: AccountPlanCache?
+
+    private static func storeAccountPlan(_ entry: AccountPlanCache) {
+        lock.lock()
+        defer { lock.unlock() }
+        cachedAccountPlan = entry
+    }
+
     /// 사용자가 드롭다운의 '갱신'을 눌렀을 때 백오프를 걷어낸다
     /// (`UsageMonitor.forceLiveRefresh`가 부른다). 명시적으로 다시 시도하겠다는 뜻이므로
     /// 30분을 기다리지 않는다. 백오프가 키체인 단위라 Claude와 Gemini가 함께 풀린다.

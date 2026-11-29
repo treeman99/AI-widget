@@ -43,23 +43,30 @@ public final class ClaudeCodeProvider: UsageProvider {
     public private(set) var lastScan = ScanStats()
     /// 공식 엔드포인트 조회. 성공하면 기준선 추정 대신 실제 사용률을 쓴다.
     private let live: LiveUsageCache
-    /// 이미 읽어 둔 자격증명의 플랜 이름. 키체인을 새로 읽지 않는다. 테스트가 바꿔 끼운다.
+    /// 계정 프로필이나 이미 읽어 둔 자격증명의 플랜 이름. 키체인을 새로 읽지 않는다. 테스트가 바꿔 끼운다.
     private let credentialsPlanLabel: @Sendable () -> String?
 
     /// `stateURL`이 nil이면 캐시를 저장하지 않는다(테스트 기본값).
-    /// 기본 로그 경로를 쓸 때만 공유 상태 파일을 자동으로 붙인다.
+    /// 기본 로그 경로를 쓸 때만 공유 상태 파일과 `~/.claude.json` 계정 프로필을 자동으로 붙인다 —
+    /// 임시 디렉터리를 넘기는 테스트가 이 맥의 실제 요금제를 집어 오지 않게 한다.
     public init(
         root: URL = Paths.claudeProjects,
         config: AppConfig = AppConfig.load(),
         stateURL: URL? = nil,
         liveFetcher: LiveUsageFetching = ClaudeLiveClient(),
-        credentialsPlanLabel: @escaping @Sendable () -> String? = { Credentials.cachedClaudePlanLabel }
+        credentialsPlanLabel: (@Sendable () -> String?)? = nil
     ) {
         self.root = root
         self.config = config
         self.scanner = NDJSONScanner()
         self.live = LiveUsageCache(fetcher: liveFetcher, interval: config.liveRefreshInterval, label: "claude")
-        self.credentialsPlanLabel = credentialsPlanLabel
+        if let credentialsPlanLabel {
+            self.credentialsPlanLabel = credentialsPlanLabel
+        } else if root == Paths.claudeProjects {
+            self.credentialsPlanLabel = { Credentials.claudeAccountPlanLabel ?? Credentials.cachedClaudePlanLabel }
+        } else {
+            self.credentialsPlanLabel = { Credentials.cachedClaudePlanLabel }
+        }
         if let stateURL {
             self.stateURL = stateURL
         } else {
@@ -77,10 +84,11 @@ public final class ClaudeCodeProvider: UsageProvider {
 
     /// 드롭다운 배지에 다는 플랜 이름. 자격증명에서 온 이름이 설정 파일의 폴백보다 앞선다.
     ///
-    /// 자격증명 캐시가 마지막 실시간 결과보다 앞서는 이유: 요금제를 바꾸면 Claude Code가
-    /// 키체인을 새 등급으로 덮어쓰고, 우리는 토큰이 만료될 때 그걸 다시 읽는다. 그 뒤 조회가
-    /// 실패하면 실시간 결과에는 옛 등급이 남아 있다. 설정 파일 값은 둘 다 없을 때만 쓴다 —
-    /// 사용자가 요금제를 바꿔도 저절로 따라가지 않는 값이다.
+    /// 기본값은 `~/.claude.json`의 계정 프로필이 먼저고, 없을 때만 키체인 자격증명 캐시다.
+    /// 요금제를 바꾸면 Claude Code는 프로필만 새 등급으로 다시 받고 키체인의 `rateLimitTier`는
+    /// 그대로 둔다(`Credentials.claudeAccountPlanLabel` 참고). 마지막 실시간 결과는 키체인에서
+    /// 온 이름이라 그보다도 뒤다. 설정 파일 값은 모두 없을 때만 쓴다 — 사용자가 요금제를 바꿔도
+    /// 저절로 따라가지 않는 값이다.
     private var planLabel: String? {
         credentialsPlanLabel() ?? live.result?.planLabel ?? config.claudePlanLabel
     }

@@ -465,6 +465,11 @@ swift build -c release
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ```
 
+앱(`AIUsageBar`) 모듈도 Xcode가 있어야 컴파일된다. Command Line Tools 27.2의 SDK에서 SwiftUI
+`@State`가 매크로가 됐는데 그 플러그인(`SwiftUIMacros`)은 Xcode에만 있다. `scripts/build-app.sh`는
+Xcode가 깔려 있으면 알아서 위처럼 `DEVELOPER_DIR`을 잡는다. 직접 `swift build`할 때만 붙이면 된다.
+`UsageCore`와 `usagectl`은 Command Line Tools만으로도 빌드된다.
+
 Xcode 프로젝트는 없다. SwiftPM만으로 `.app` 번들까지 만든다 (`scripts/build-app.sh`).
 
 ---

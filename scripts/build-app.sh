@@ -391,6 +391,17 @@ if [ "$UNREGISTER" -eq 1 ]; then
   exit 0
 fi
 
+# Command Line Tools 27.2의 SDK에서 SwiftUI `@State`가 매크로가 됐는데, 그 매크로 플러그인
+# (SwiftUIMacros)은 CLT에 없고 Xcode에만 있다. xcode-select가 CLT를 가리키면 앱 모듈을
+# 컴파일하지 못하므로, Xcode가 깔려 있으면 xcode-select는 그대로 두고 이번 빌드만 Xcode
+# 툴체인을 쓴다. 직접 DEVELOPER_DIR을 준 경우는 존중한다.
+XCODE_DEVELOPER="/Applications/Xcode.app/Contents/Developer"
+if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "$XCODE_DEVELOPER" ] \
+   && [ "$(xcode-select -p 2>/dev/null)" = "/Library/Developer/CommandLineTools" ]; then
+  export DEVELOPER_DIR="$XCODE_DEVELOPER"
+  echo "▸ Xcode 툴체인 사용 ($DEVELOPER_DIR)"
+fi
+
 echo "▸ 빌드 ($CONFIGURATION)"
 swift build -c "$CONFIGURATION" --product "$APP_NAME"
 # usagectl도 함께 빌드한다. README의 빠른 시작이 .build 안의 CLI를 바로 부르기 때문이다.

@@ -67,11 +67,19 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
             button.attributedTitle = makeTitle()
         }
+        // 화면에는 아이콘과 숫자만 있으므로, VoiceOver에는 서비스 이름을 붙인 문장을 준다.
+        // 제목(아이콘 자리에 대체 문자가 든 문자열)이 그대로 읽히지 않게 제목도 같은 문장으로 둔다.
+        let spoken = MenuBarAccessibility.label(
+            for: store.snapshot, now: Date(), staleThreshold: store.config.staleThreshold
+        )
+        button.setAccessibilityTitle(spoken)
+        button.setAccessibilityLabel(spoken)
     }
 
     private func makeTitle() -> NSAttributedString {
         let size = NSFont.systemFontSize - 1
-        // 이름은 굵게, 숫자는 보통 굵기로 두면 "라벨 + 값" 구조가 눈에 바로 들어온다.
+        // 서비스는 이름 글자 대신 아이콘으로 구분한다(이름까지 적으면 메뉴바를 너무 많이 차지한다).
+        // 굵은 글꼴은 "!"와, 아이콘을 못 만들었을 때의 대체 이름에만 쓴다.
         let labelFont = NSFont.systemFont(ofSize: size, weight: .bold)
         let valueFont = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
         let result = NSMutableAttributedString()
@@ -90,7 +98,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             // 메뉴바는 반투명이라 옅은 색이 배경에 묻힌다. 구분은 색이 아니라 간격으로 준다.
             if !first { append("   ", font: valueFont, color: .labelColor) }
             first = false
-            append("\(service.id.menuBarLabel) ", font: labelFont, color: .labelColor)
+            if let icon = ServiceIconImages.attachment(for: service.id, font: valueFont, color: .labelColor) {
+                result.append(icon)
+                append(" ", font: valueFont, color: .labelColor)
+            } else {
+                // 빌려 올 아이콘도 SF Symbol도 없을 때만 예전처럼 이름을 적는다.
+                append("\(service.id.menuBarLabel) ", font: labelFont, color: .labelColor)
+            }
 
             switch service.status {
             case .failed:

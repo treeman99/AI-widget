@@ -3,8 +3,14 @@
 Claude Code, Codex CLI, Antigravity CLI(Gemini)의 구독 사용량을 메뉴바에 항상 띄워 둔다.
 
 ```
-Claude 15%   Codex 38%   Gemini 1%
+✳ 15%   ֍ 38%   ✦ 1%        (실제로는 각 서비스의 아이콘)
 ```
+
+메뉴바에서는 서비스를 이름 대신 아이콘으로만 구분한다. 공개 저장소라 다른 회사 로고 파일은 넣지 않고,
+이 Mac에 깔린 Claude 데스크톱 앱과 OpenAI 데스크톱 앱(ChatGPT)의 메뉴바 아이콘을 실행할 때 빌려 온다.
+그 앱이 없거나 Gemini처럼 빌려 올 앱이 없는 서비스는 SF Symbol(`asterisk`, `chevron.left.forwardslash.chevron.right`,
+`sparkle`)로 대신한다(`Sources/UsageCore/MenuBarIcon.swift`). VoiceOver는 "Claude 15%, Codex 38%, Gemini 1%"처럼
+이름을 붙여 읽는다.
 
 각 서비스의 **공식 사용량 엔드포인트를 5분마다 조회**해 실제 한도 사용률을 보여주고,
 조회가 안 되면 마지막 실측값이나 로컬 세션 로그 기반 추정으로 물러난다. 클릭하면 창별 사용률, 리셋까지

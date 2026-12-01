@@ -14,10 +14,10 @@ public enum ServiceID: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// 메뉴바에 표시할 이름.
+    /// 메뉴바 항목의 짧은 이름.
     ///
-    /// 약어(CC/CX)는 한 글자만 달라 흘긋 볼 때 구분이 안 된다. 폭을 조금 더 쓰더라도
-    /// 서로 완전히 다른 단어를 쓴다.
+    /// 메뉴바 화면에는 이름 대신 아이콘(`menuBarIcon`)만 그린다. 이 이름은 VoiceOver가 읽는
+    /// 문장과, 아이콘을 하나도 만들지 못했을 때의 대체 글자로만 쓴다.
     public var menuBarLabel: String {
         switch self {
         case .claudeCode: return "Claude"

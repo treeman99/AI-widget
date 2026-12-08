@@ -12,8 +12,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var settingsWindow: NSWindow?
     /// 메뉴바 외관은 다크 모드뿐 아니라 **바탕화면 밝기에 따라서도** 바뀐다.
-    /// 바뀔 때마다 제목을 다시 그려야 색이 따라간다.
+    /// 제목의 색(labelColor, 아이콘 칠)은 그리는 순간의 외관으로 풀리므로 그것만으로 따라가지만,
+    /// 버튼 외관이 라이트↔다크로 바뀌면 제목도 한 번 새로 만든다.
     private var appearanceObservation: NSKeyValueObservation?
+
+    /// 마지막으로 버튼에 설정한 제목. 같으면 다시 설정하지 않는다(`updateTitle` 참고).
+    private struct RenderedTitle: Equatable {
+        let title: MenuBarTitle
+        let spoken: String
+        let appearance: NSAppearance.Name
+    }
+    private var renderedTitle = ChangeGate<RenderedTitle>()
 
     init(store: UsageStore) {
         self.store = store
@@ -41,6 +50,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         button.action = #selector(togglePopover)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
+        // 이 알림은 진짜 외관 변화보다 훨씬 자주 온다. AppKit은 메뉴바 복제본(디스플레이마다
+        // 하나)을 그릴 때마다 버튼 외관을 복제본의 외관으로 바꿨다가 되돌린다. 그래서
+        // `updateTitle`은 바뀐 것이 없으면 버튼을 건드리지 않아야 한다.
         appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.updateTitle() }
         }
@@ -62,21 +74,36 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private func updateTitle() {
         guard let button = statusItem.button else { return }
-        // 다이내믹 색이 **메뉴바의** 밝기(바탕화면에 따라 바뀐다)에 맞춰 풀리도록
-        // 버튼의 외관을 현재 그리기 컨텍스트로 세운 뒤 문자열을 만든다.
-        button.effectiveAppearance.performAsCurrentDrawingAppearance {
-            button.attributedTitle = makeTitle()
-        }
+        let now = Date()
+        let title = MenuBarTitle(
+            snapshot: store.snapshot,
+            thresholds: store.config.thresholds,
+            staleThreshold: store.config.staleThreshold,
+            now: now
+        )
         // 화면에는 아이콘과 숫자만 있으므로, VoiceOver에는 서비스 이름을 붙인 문장을 준다.
         // 제목(아이콘 자리에 대체 문자가 든 문자열)이 그대로 읽히지 않게 제목도 같은 문장으로 둔다.
         let spoken = MenuBarAccessibility.label(
-            for: store.snapshot, now: Date(), staleThreshold: store.config.staleThreshold
+            for: store.snapshot, now: now, staleThreshold: store.config.staleThreshold
         )
+        let appearance = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) ?? .aqua
+
+        // 바뀐 것이 없으면 버튼을 건드리지 않는다. 같은 제목이라도 설정하면 AppKit이 메뉴바
+        // 복제본을 다시 그리고, 그 과정이 버튼 외관을 바꿨다 되돌려 외관 관찰자가 이 함수를
+        // 다시 부른다. 무조건 설정하면 이 고리가 쉬지 않고 돌아 CPU 코어 하나를 계속 쓴다.
+        guard renderedTitle.pass(RenderedTitle(title: title, spoken: spoken, appearance: appearance)) else {
+            return
+        }
+
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+            button.attributedTitle = makeTitle(title)
+        }
         button.setAccessibilityTitle(spoken)
         button.setAccessibilityLabel(spoken)
     }
 
-    private func makeTitle() -> NSAttributedString {
+    /// 제목은 `title`만 보고 그린다. 그래야 `title`이 같을 때 화면도 같다.
+    private func makeTitle(_ title: MenuBarTitle) -> NSAttributedString {
         let size = NSFont.systemFontSize - 1
         // 서비스는 이름 글자 대신 아이콘으로 구분한다(이름까지 적으면 메뉴바를 너무 많이 차지한다).
         // 굵은 글꼴은 "!"와, 아이콘을 못 만들었을 때의 대체 이름에만 쓴다.
@@ -88,40 +115,35 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             result.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
         }
 
-        guard let snapshot = store.snapshot, !snapshot.services.isEmpty else {
+        guard !title.items.isEmpty else {
             append("AI …", font: valueFont, color: .labelColor)
             return result
         }
 
         var first = true
-        for service in snapshot.services {
+        for item in title.items {
             // 메뉴바는 반투명이라 옅은 색이 배경에 묻힌다. 구분은 색이 아니라 간격으로 준다.
             if !first { append("   ", font: valueFont, color: .labelColor) }
             first = false
-            if let icon = ServiceIconImages.attachment(for: service.id, font: valueFont, color: .labelColor) {
+            if let icon = ServiceIconImages.attachment(for: item.service, font: valueFont, color: .labelColor) {
                 result.append(icon)
                 append(" ", font: valueFont, color: .labelColor)
             } else {
                 // 빌려 올 아이콘도 SF Symbol도 없을 때만 예전처럼 이름을 적는다.
-                append("\(service.id.menuBarLabel) ", font: labelFont, color: .labelColor)
+                append("\(item.service.menuBarLabel) ", font: labelFont, color: .labelColor)
             }
 
-            switch service.status {
+            switch item.value {
             case .failed:
                 append("!", font: labelFont, color: .systemRed)
             case .noData:
                 append("–", font: valueFont, color: .labelColor)
-            case .ok:
-                guard let gauge = service.primaryGauge else {
-                    append("–", font: valueFont, color: .labelColor)
-                    continue
-                }
-                let level = store.config.thresholds.level(for: gauge.percent)
+            case let .percent(text, level, stale):
                 let font = level == .critical
                     ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
                     : valueFont
-                append(Format.percent(gauge.percent), font: font, color: Self.color(for: level))
-                if service.isStale(now: Date(), threshold: store.config.staleThreshold) {
+                append(text, font: font, color: Self.color(for: level))
+                if stale {
                     // 실시간 조회가 안 돼 예전 값을 쓰는 중이라는 표시.
                     append("˟", font: valueFont, color: .labelColor)
                 }

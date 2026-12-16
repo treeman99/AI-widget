@@ -88,6 +88,25 @@ final class LiveUsageTests: XCTestCase {
         XCTAssertNil(CodexLiveClient.window(from: ["limit_window_seconds": 604_800]))
     }
 
+    // MARK: - HTTP 세션
+
+    /// 사용량 조회는 디스크에 아무것도 남기지 않는다.
+    ///
+    /// 공유 세션은 응답을 `~/Library/Caches/<번들 ID>/Cache.db`(SQLite)에 쓰고 연결을 계속 연다.
+    /// 앱이 떠 있는 동안 그 폴더가 지워지면 지워진 파일을 붙든 채 조회마다 "disk I/O error"를
+    /// 찍고, 프로세스가 끝날 때까지 회복하지 않는다(2026-12 실측). 쿠키 저장소도 같은 이유로
+    /// 디스크(`HTTPStorages`)를 쓰지 않는다.
+    func testHTTPSessionKeepsNothingOnDisk() {
+        let configuration = HTTP.session.configuration
+        XCTAssertFalse(HTTP.session === URLSession.shared)
+        XCTAssertNil(configuration.urlCache, "응답 캐시가 없어야 한다")
+        XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertFalse(
+            configuration.httpCookieStorage === HTTPCookieStorage.shared,
+            "디스크에 남는 공유 쿠키 저장소를 쓰면 안 된다"
+        )
+    }
+
     // MARK: - 캐시
 
     func testCacheRespectsInterval() {

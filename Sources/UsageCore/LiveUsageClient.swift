@@ -60,6 +60,23 @@ public protocol LiveUsageFetching: Sendable {
 // MARK: - 공통 HTTP
 
 enum HTTP {
+    /// 사용량 조회 전용 세션. 디스크에 아무것도 남기지 않는다.
+    ///
+    /// `URLSession.shared`는 응답을 `~/Library/Caches/<번들 ID>/Cache.db`(SQLite)에 쓰고 연결을
+    /// 계속 열어 둔다. 앱이 떠 있는 동안 정리 도구 등이 그 폴더를 지우면 지워진 파일을 붙든 채
+    /// 조회마다 `BEGIN IMMEDIATE TRANSACTION` → "disk I/O error"를 찍고, 프로세스가 끝날 때까지
+    /// 회복하지 않는다(2026-12-13 실측: 5분 조회 주기마다 응답 수만큼 사흘 넘게).
+    ///
+    /// 사용량은 매번 서버의 현재값이어야 하므로 캐시할 이유가 처음부터 없다. ephemeral은 쿠키·
+    /// 자격 저장소도 메모리에만 두어 `HTTPStorages`의 SQLite도 쓰지 않는다. 쿠키는 세션이 사는
+    /// 동안(앱 수명)은 그대로 유지된다.
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
     /// 백그라운드 큐에서 호출하는 동기 GET. 타임아웃 안에 못 받으면 실패로 본다.
     static func getJSON(
         _ url: URL,
@@ -119,7 +136,7 @@ enum HTTP {
         var failure: Error?
         let semaphore = DispatchSemaphore(value: 0)
 
-        let task = URLSession.shared.dataTask(with: request) { data, urlResponse, error in
+        let task = session.dataTask(with: request) { data, urlResponse, error in
             payload = data
             response = urlResponse
             failure = error

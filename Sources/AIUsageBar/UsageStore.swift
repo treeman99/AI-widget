@@ -53,7 +53,7 @@ final class UsageStore: ObservableObject {
         }
         isRefreshing = true
         let now = Date()
-        workQueue.async { [monitor] in
+        workQueue.async { [weak self, monitor] in
             let result = monitor.refresh(now: now)
             let updatedConfig = monitor.config
             DispatchQueue.main.async { [weak self] in
